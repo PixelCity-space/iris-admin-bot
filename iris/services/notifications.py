@@ -11,12 +11,19 @@ from iris.utils import parse_color, utc_now
 
 class NotificationService:
     @staticmethod
-    def _fmt(text: str, member: discord.Member, boost_count: int = 0, boost_tier: int = 0) -> str:
+    def _fmt(
+        text: str,
+        member: discord.Member,
+        boost_count: int = 0,
+        boost_tier: int = 0,
+        member_count: int | None = None,
+    ) -> str:
         if not text:
             return text
 
         guild = member.guild
-        member_count = sum(1 for m in guild.members if not m.bot)
+        if member_count is None:
+            member_count = sum(1 for m in guild.members if not m.bot)
 
         return (
             text.replace("{user.mention}", member.mention)
@@ -40,16 +47,28 @@ class NotificationService:
 
     @classmethod
     async def _send_fallback_greeting(
-        cls, channel, config: dict, member: discord.Member, boost_count: int, boost_tier: int
+        cls,
+        channel,
+        config: dict,
+        member: discord.Member,
+        boost_count: int,
+        boost_tier: int,
+        member_count: int | None = None,
     ) -> None:
         try:
-            await channel.send(content=cls._fallback_greeting(config, member, boost_count, boost_tier))
+            await channel.send(content=cls._fallback_greeting(config, member, boost_count, boost_tier, member_count))
         except Exception as fb_err:
             log.error(f"Failed to send fallback greeting in {channel.id}: {fb_err}", exc_info=True)
 
     @staticmethod
-    def _fallback_greeting(config: dict, member: discord.Member, boost_count: int, boost_tier: int) -> str:
-        text = NotificationService._fmt(config.get("greeting", ""), member, boost_count, boost_tier)
+    def _fallback_greeting(
+        config: dict,
+        member: discord.Member,
+        boost_count: int,
+        boost_tier: int,
+        member_count: int | None = None,
+    ) -> str:
+        text = NotificationService._fmt(config.get("greeting", ""), member, boost_count, boost_tier, member_count)
         return text or member.mention
 
     @classmethod
@@ -75,11 +94,14 @@ class NotificationService:
         mode = mode_override or config.get("mode", "image")
         boost_count = member.guild.premium_subscription_count or 0
         boost_tier = getattr(member.guild, "premium_tier", 0) or 0
+        member_count = sum(1 for m in member.guild.members if not m.bot)
 
         if mode == "image":
-            await cls._send_image_card(channel, member, config, boost_count, boost_tier, session=session)
+            await cls._send_image_card(
+                channel, member, config, boost_count, boost_tier, member_count=member_count, session=session
+            )
         else:
-            await cls._send_embed(channel, member, config, boost_count, boost_tier)
+            await cls._send_embed(channel, member, config, boost_count, boost_tier, member_count=member_count)
 
     @classmethod
     async def _send_image_card(
@@ -89,14 +111,15 @@ class NotificationService:
         config: dict,
         boost_count: int,
         boost_tier: int = 0,
+        member_count: int | None = None,
         session: aiohttp.ClientSession | None = None,
     ) -> None:
         try:
-            greeting = cls._fmt(config.get("greeting", ""), member, boost_count, boost_tier)
+            greeting = cls._fmt(config.get("greeting", ""), member, boost_count, boost_tier, member_count)
             bg_urls = config.get("images", [])
 
-            main_text = cls._fmt(config.get("card_main_text", "{user.name}"), member, boost_count, boost_tier)
-            sub_text = cls._fmt(config.get("card_sub_text", ""), member, boost_count, boost_tier)
+            main_text = cls._fmt(config.get("card_main_text", "{user.name}"), member, boost_count, boost_tier, member_count)
+            sub_text = cls._fmt(config.get("card_sub_text", ""), member, boost_count, boost_tier, member_count)
             avatar_url = member.display_avatar.url if member.display_avatar else None
 
             image_buffer = await get_welcome_card(
@@ -112,7 +135,7 @@ class NotificationService:
             await channel.send(content=greeting or None, file=file)
         except Exception as e:
             log.error(f"Failed to send image card: {e}", exc_info=True)
-            await cls._send_fallback_greeting(channel, config, member, boost_count, boost_tier)
+            await cls._send_fallback_greeting(channel, config, member, boost_count, boost_tier, member_count)
 
     @classmethod
     async def _send_embed(
@@ -122,11 +145,16 @@ class NotificationService:
         config: dict,
         boost_count: int,
         boost_tier: int = 0,
+        member_count: int | None = None,
     ) -> None:
         try:
             color = parse_color(config.get("color", "0x3498DB"))
-            description = cls._fmt(config.get("description", ""), member, boost_count, boost_tier)
-            title = cls._fmt(config.get("title", ""), member, boost_count, boost_tier) if config.get("title") else None
+            description = cls._fmt(config.get("description", ""), member, boost_count, boost_tier, member_count)
+            title = (
+                cls._fmt(config.get("title", ""), member, boost_count, boost_tier, member_count)
+                if config.get("title")
+                else None
+            )
             title_url = config.get("title_url", "") or None
 
             embed = discord.Embed(
@@ -141,7 +169,7 @@ class NotificationService:
 
             header_text = config.get("header_text", "")
             if header_text:
-                header_text = cls._fmt(header_text, member, boost_count, boost_tier)
+                header_text = cls._fmt(header_text, member, boost_count, boost_tier, member_count)
                 header_icon = cls._resolve_icon(config.get("header_icon", ""), member)
                 header_url = config.get("header_url", "") or None
                 embed.set_author(name=header_text, icon_url=header_icon, url=header_url)
@@ -155,8 +183,8 @@ class NotificationService:
                 f_val = field.get("value", "")
                 if f_name and f_val:
                     embed.add_field(
-                        name=cls._fmt(f_name, member, boost_count, boost_tier),
-                        value=cls._fmt(f_val, member, boost_count, boost_tier),
+                        name=cls._fmt(f_name, member, boost_count, boost_tier, member_count),
+                        value=cls._fmt(f_val, member, boost_count, boost_tier, member_count),
                         inline=field.get("inline", False),
                     )
 
@@ -180,15 +208,15 @@ class NotificationService:
 
             footer_text = config.get("footer_text", "")
             if footer_text:
-                footer_text = cls._fmt(footer_text, member, boost_count, boost_tier)
+                footer_text = cls._fmt(footer_text, member, boost_count, boost_tier, member_count)
                 footer_icon = cls._resolve_icon(config.get("footer_icon", ""), member)
                 embed.set_footer(text=footer_text, icon_url=footer_icon)
 
-            greeting = cls._fmt(config.get("greeting", ""), member, boost_count, boost_tier)
+            greeting = cls._fmt(config.get("greeting", ""), member, boost_count, boost_tier, member_count)
             if attachment_file:
                 await channel.send(content=greeting or None, embed=embed, file=attachment_file)
             else:
                 await channel.send(content=greeting or None, embed=embed)
         except Exception as e:
             log.error(f"Failed to send notification embed: {e}", exc_info=True)
-            await cls._send_fallback_greeting(channel, config, member, boost_count, boost_tier)
+            await cls._send_fallback_greeting(channel, config, member, boost_count, boost_tier, member_count)

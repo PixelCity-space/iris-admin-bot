@@ -141,7 +141,7 @@ class ElitesCog(IrisCog):
                 if role_id and (member.id, role_id) not in new_role_pairs:
                     roles_to_remove.add((member, role_id))
 
-        for member, rid in roles_to_remove:
+        async def _remove_prev_role(member: discord.Member, rid: int) -> None:
             role = guild.get_role(rid)
             if role and role in member.roles:
                 try:
@@ -151,44 +151,51 @@ class ElitesCog(IrisCog):
                         f"Forbidden: Could not remove previous Elite role '{role.name}' from {member.display_name} ({member.id}) in {guild.name}."
                     )
 
+        if roles_to_remove:
+            await asyncio.gather(*(_remove_prev_role(member, rid) for member, rid in roles_to_remove))
+
         hof_role_id = Config.ELITE_ROLES.get("hall_of_fame", {}).get("role_id", 0)
         hof_role = guild.get_role(hof_role_id) if hof_role_id else None
 
-        wins_cache: dict[int, int] = {}
-        assigned_count = 0
-        for cat_id, (data, role_id, _msg_template) in categories.items():
-            if not data:
-                continue
-            uid, _val = data
-            member = guild.get_member(uid)
-            await self.db.elites.log_elite_win(uid, guild.id, cat_id, today)
-            assigned_count += 1
+        winners = [
+            (cat_id, data[0], role_id)
+            for cat_id, (data, role_id, _msg_template) in categories.items()
+            if data
+        ]
+        win_records = [(uid, guild.id, cat_id, today) for cat_id, uid, _rid in winners]
+        unique_winner_uids = list({uid for _cat_id, uid, _rid in winners})
 
+        await self.db.elites.log_elite_wins_batch(win_records)
+        wins_totals = await self.db.elites.get_elite_wins_for_users(unique_winner_uids, guild.id)
+
+        role_adds = []
+        for _cat_id, uid, role_id in winners:
+            member = guild.get_member(uid)
             role = guild.get_role(role_id) if role_id else None
             if member and role and role not in member.roles:
-                try:
-                    await member.add_roles(role)
-                except discord.Forbidden:
-                    log.warning(
-                        f"Forbidden: Could not assign Elite role '{role.name}' to {member.display_name} ({member.id}) in {guild.name}."
-                    )
+                role_adds.append(member.add_roles(role))
 
-            if uid not in wins_cache:
-                wins = await self.db.elites.get_elite_wins(uid, guild.id)
-                wins_cache[uid] = sum(wins.values())
-            else:
-                wins_cache[uid] += 1
+        hof_granted: set[int] = set()
+        for _cat_id, uid, _role_id in winners:
+            if uid in hof_granted:
+                continue
+            total_wins = wins_totals.get(uid, 0)
+            if total_wins >= Config.ELITE_WIN_THRESHOLD:
+                member = guild.get_member(uid)
+                if member and hof_role and hof_role not in member.roles:
+                    hof_granted.add(uid)
+                    role_adds.append(member.add_roles(hof_role))
+                    log.info(f"Granted GOAT / Hall of Fame role to {member.display_name} ({total_wins} wins)")
 
-            if wins_cache[uid] >= Config.ELITE_WIN_THRESHOLD and member and hof_role and hof_role not in member.roles:
-                try:
-                    await member.add_roles(hof_role)
-                    log.info(f"Granted GOAT / Hall of Fame role to {member.display_name} ({wins_cache[uid]} wins)")
-                except discord.Forbidden:
-                    log.warning(
-                        f"Forbidden: Could not assign GOAT / Hall of Fame role '{hof_role.name}' to {member.display_name} ({member.id}) in {guild.name}."
-                    )
+        if role_adds:
+            results = await asyncio.gather(*role_adds, return_exceptions=True)
+            for res in results:
+                if isinstance(res, discord.Forbidden):
+                    log.warning(f"Forbidden: Could not assign Elite/GOAT role in {guild.name}: {res}")
+                elif isinstance(res, Exception):
+                    raise res
 
-        log.info(f"Weekly Elite silent update complete for {guild.name}: {assigned_count} category winners recorded.")
+        log.info(f"Weekly Elite silent update complete for {guild.name}: {len(winners)} category winners recorded.")
 
     @staticmethod
     def _get_eligible_elite(guild: discord.Guild, candidates):
@@ -292,6 +299,7 @@ class ElitesCog(IrisCog):
         )
 
     @discord.app_commands.command(name="elites", description=Messages.CMD_ELITES_DESC)
+    @discord.app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     async def elites(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         try:

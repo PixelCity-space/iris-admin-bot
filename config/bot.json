@@ -32,8 +32,7 @@
             "Dota": "Dota2",
             "World of Warcraft": "WoW",
             "Stellaris": "Stellaris",
-            "The Bazaar": "The Bazaar",
-            "Where Winds Meet": "Where Winds Meet"
+            "The Bazaar": "The Bazaar"
         },
         "color_primary": "0x3498db",
         "color_success": "0x2ecc71",

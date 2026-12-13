@@ -60,6 +60,29 @@ class ElitesRepository(BaseRepository):
                 user_id, guild_id, category, win_date,
             )
 
+    async def log_elite_wins_batch(self, records: list[tuple[int, int, str, object]]) -> None:
+        """Batch-insert (user_id, guild_id, category, win_date) elite wins."""
+        if not records:
+            return
+        async with self.pool.acquire() as conn:
+            await conn.executemany(
+                "INSERT INTO elite_history (user_id, guild_id, category, win_date) VALUES ($1, $2, $3, $4)",
+                records,
+            )
+
+    async def get_elite_wins_for_users(self, user_ids: list[int], guild_id: int) -> dict[int, int]:
+        """Fetch total elite win counts for multiple users in one query."""
+        if not user_ids:
+            return {}
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT user_id, COUNT(*) as wins FROM elite_history "
+                "WHERE guild_id = $1 AND user_id = ANY($2::bigint[]) GROUP BY user_id",
+                guild_id,
+                list(user_ids),
+            )
+            return {r["user_id"]: int(r["wins"]) for r in rows}
+
     async def get_last_elites(self, guild_id: int) -> dict[str, int]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch("""

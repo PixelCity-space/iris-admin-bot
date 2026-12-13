@@ -75,6 +75,9 @@ class IrisBot(commands.Bot):
             log.warning(f"Failed to send error response for app command: {resp_err}")
 
     async def close(self):
+        archive_cog = self.get_cog("ArchiveCog")
+        if archive_cog is not None and hasattr(archive_cog, "flush_pending_messages"):
+            await archive_cog.flush_pending_messages()
         if self.http_session is not None and not self.http_session.closed:
             await self.http_session.close()
         await self.db.close()

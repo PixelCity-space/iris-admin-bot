@@ -1,5 +1,7 @@
 import asyncio
+from collections import OrderedDict
 import io
+import threading
 
 import matplotlib
 
@@ -9,6 +11,30 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from iris.config import log
+
+_CHART_CACHE_MAX = 32
+_CHART_CACHE: OrderedDict[tuple, bytes] = OrderedDict()
+_CHART_CACHE_LOCK = threading.Lock()
+
+
+def _get_cached_chart(cache_key: tuple) -> io.BytesIO | None:
+    with _CHART_CACHE_LOCK:
+        png_bytes = _CHART_CACHE.get(cache_key)
+        if png_bytes is None:
+            return None
+        _CHART_CACHE.move_to_end(cache_key)
+        return io.BytesIO(png_bytes)
+
+
+def _store_cached_chart(cache_key: tuple, buf: io.BytesIO) -> io.BytesIO:
+    png_bytes = buf.getvalue()
+    with _CHART_CACHE_LOCK:
+        _CHART_CACHE[cache_key] = png_bytes
+        _CHART_CACHE.move_to_end(cache_key)
+        while len(_CHART_CACHE) > _CHART_CACHE_MAX:
+            _CHART_CACHE.popitem(last=False)
+    buf.seek(0)
+    return buf
 
 
 def _figure_to_bytes(fig: Figure, dpi: int = 150, **savefig_kwargs) -> io.BytesIO:
@@ -23,6 +49,12 @@ def _figure_to_bytes(fig: Figure, dpi: int = 150, **savefig_kwargs) -> io.BytesI
 
 
 def draw_peak_heatmap(data, title, x_label, y_label, day_names, cbar_label="Events") -> io.BytesIO:
+    norm_data = tuple((int(day), int(hour), int(count)) for day, hour, count in data)
+    cache_key = ("peak", norm_data, title, x_label, y_label, tuple(day_names), cbar_label)
+    cached = _get_cached_chart(cache_key)
+    if cached is not None:
+        return cached
+
     log.info("Generating peak heatmap")
     grid = [[0] * 24 for _ in range(7)]
     for day, hour, count in data:
@@ -64,17 +96,23 @@ def draw_peak_heatmap(data, title, x_label, y_label, day_names, cbar_label="Even
     ax.set_xlabel(x_label, fontsize=12)
     ax.set_ylabel(y_label, fontsize=12)
 
-    return _figure_to_bytes(fig, dpi=150)
+    return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=150))
 
 
 def draw_voice_usage_bars(data, title, x_label, y_label, min_suffix="m") -> io.BytesIO | None:
     if not data:
         return None
 
-    log.info("Generating voice usage bars")
     sorted_data = sorted(data, key=lambda row: float(row[1]), reverse=True)
-    channels = [str(row[0]) for row in sorted_data]
-    minutes = [float(row[1]) for row in sorted_data]
+    norm_data = tuple((str(row[0]), round(float(row[1]), 4)) for row in sorted_data)
+    cache_key = ("bars", norm_data, title, x_label, y_label, min_suffix)
+    cached = _get_cached_chart(cache_key)
+    if cached is not None:
+        return cached
+
+    log.info("Generating voice usage bars")
+    channels = [row[0] for row in norm_data]
+    minutes = [row[1] for row in norm_data]
 
     cmap = colormaps["viridis"]
     count = len(channels)
@@ -106,7 +144,7 @@ def draw_voice_usage_bars(data, title, x_label, y_label, min_suffix="m") -> io.B
     ax.set_xlabel(x_label, fontsize=12)
     ax.set_ylabel(y_label, fontsize=12)
 
-    return _figure_to_bytes(fig, dpi=150)
+    return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=150))
 
 
 def draw_user_activity_chart(
@@ -120,9 +158,13 @@ def draw_user_activity_chart(
     if not data:
         return None
 
-    dates = [d.strftime("%m-%d") if hasattr(d, "strftime") else str(d)[5:10] for d, _, _ in data]
-    points = [float(p or 0) for _, p, _ in data]
-    voice = [float(v or 0) for _, _, v in data]
+    dates = tuple(d.strftime("%m-%d") if hasattr(d, "strftime") else str(d)[5:10] for d, _, _ in data)
+    points = tuple(round(float(p or 0), 2) for _, p, _ in data)
+    voice = tuple(round(float(v or 0), 2) for _, _, v in data)
+    cache_key = ("user_activity", dates, points, voice, title, points_label, voice_label, y_points_label, y_voice_label)
+    cached = _get_cached_chart(cache_key)
+    if cached is not None:
+        return cached
 
     fig = Figure(figsize=(10, 4))
     ax1 = fig.add_subplot(111)
@@ -146,7 +188,9 @@ def draw_user_activity_chart(
     ax1.spines["top"].set_visible(False)
     ax2.spines["top"].set_visible(False)
 
-    return _figure_to_bytes(fig, dpi=120, transparent=False, facecolor="white")
+    return _store_cached_chart(
+        cache_key, _figure_to_bytes(fig, dpi=120, transparent=False, facecolor="white")
+    )
 
 
 async def render_chart_async(func, *args, **kwargs) -> io.BytesIO | None:

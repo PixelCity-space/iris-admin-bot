@@ -1,0 +1,119 @@
+"""Lightweight database query and pool-acquire telemetry for slow-query warnings."""
+
+import time
+from typing import Any
+
+from iris.config import Config, log
+
+_DEFAULT_SLOW_QUERY_MS = 200.0
+_DEFAULT_SLOW_ACQUIRE_MS = 100.0
+
+
+def _get_telemetry_settings() -> tuple[bool, float, float]:
+    """Return (enabled, slow_query_ms, slow_acquire_ms) from Config.LOGGING."""
+    logging_cfg = Config.LOGGING if isinstance(Config.LOGGING, dict) else {}
+    cfg = logging_cfg.get("db_telemetry")
+    if not isinstance(cfg, dict):
+        return True, _DEFAULT_SLOW_QUERY_MS, _DEFAULT_SLOW_ACQUIRE_MS
+    return (
+        bool(cfg.get("enabled", True)),
+        float(cfg.get("slow_query_ms", _DEFAULT_SLOW_QUERY_MS)),
+        float(cfg.get("slow_acquire_ms", _DEFAULT_SLOW_ACQUIRE_MS)),
+    )
+
+
+def _summarize_sql(sql: str, max_len: int = 140) -> str:
+    """Collapse whitespace and truncate SQL without logging bound parameter values."""
+    compact = " ".join(sql.split())
+    if len(compact) <= max_len:
+        return compact
+    return compact[: max_len - 3] + "..."
+
+
+class TelemetryConnection:
+    """Connection proxy that emits WARNING logs when a query exceeds slow_query_ms."""
+
+    def __init__(self, conn: Any):
+        self._conn = conn
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+    async def _timed(self, op_name: str, sql: str, awaitable_factory, batch_size: int | None = None) -> Any:
+        enabled, slow_query_ms, _ = _get_telemetry_settings()
+        if not enabled or slow_query_ms <= 0:
+            return await awaitable_factory()
+
+        start = time.perf_counter()
+        try:
+            return await awaitable_factory()
+        finally:
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            if elapsed_ms >= slow_query_ms:
+                batch_info = f", batch={batch_size}" if batch_size is not None else ""
+                log.warning(
+                    f"[SLOW QUERY] {elapsed_ms:.1f}ms ({op_name}{batch_info}): {_summarize_sql(sql)}"
+                )
+
+    async def execute(self, sql: str, *args, **kwargs) -> Any:
+        return await self._timed("execute", sql, lambda: self._conn.execute(sql, *args, **kwargs))
+
+    async def executemany(self, sql: str, records, **kwargs) -> Any:
+        batch_size = len(records) if hasattr(records, "__len__") else None
+        return await self._timed(
+            "executemany",
+            sql,
+            lambda: self._conn.executemany(sql, records, **kwargs),
+            batch_size=batch_size,
+        )
+
+    async def fetch(self, sql: str, *args, **kwargs) -> Any:
+        return await self._timed("fetch", sql, lambda: self._conn.fetch(sql, *args, **kwargs))
+
+    async def fetchrow(self, sql: str, *args, **kwargs) -> Any:
+        return await self._timed("fetchrow", sql, lambda: self._conn.fetchrow(sql, *args, **kwargs))
+
+    async def fetchval(self, sql: str, *args, **kwargs) -> Any:
+        return await self._timed("fetchval", sql, lambda: self._conn.fetchval(sql, *args, **kwargs))
+
+
+class _TelemetryAcquireContext:
+    """Async context manager timing pool.acquire() and wrapping the acquired connection."""
+
+    def __init__(self, pool: Any, args: tuple, kwargs: dict):
+        self._pool = pool
+        self._args = args
+        self._kwargs = kwargs
+        self._inner_cm = None
+
+    async def __aenter__(self) -> Any:
+        enabled, _, slow_acquire_ms = _get_telemetry_settings()
+        self._inner_cm = self._pool.acquire(*self._args, **self._kwargs)
+        if not enabled or slow_acquire_ms <= 0:
+            conn = await self._inner_cm.__aenter__()
+            return TelemetryConnection(conn) if enabled else conn
+
+        start = time.perf_counter()
+        try:
+            conn = await self._inner_cm.__aenter__()
+        finally:
+            wait_ms = (time.perf_counter() - start) * 1000.0
+            if wait_ms >= slow_acquire_ms:
+                log.warning(f"[SLOW DB ACQUIRE] {wait_ms:.1f}ms waiting for connection pool")
+        return TelemetryConnection(conn)
+
+    async def __aexit__(self, exc_type, exc, tb) -> Any:
+        return await self._inner_cm.__aexit__(exc_type, exc, tb)
+
+
+class TelemetryPool:
+    """Pool proxy delegating acquire() through _TelemetryAcquireContext."""
+
+    def __init__(self, pool: Any):
+        self._pool = pool
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pool, name)
+
+    def acquire(self, *args, **kwargs) -> _TelemetryAcquireContext:
+        return _TelemetryAcquireContext(self._pool, args, kwargs)

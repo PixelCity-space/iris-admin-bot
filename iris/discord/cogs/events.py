@@ -1,5 +1,6 @@
 """Thin Discord event listener cog routing activity, voice, presence, and scheduled maintenance."""
 
+import asyncio
 from collections import OrderedDict
 import datetime
 
@@ -19,9 +20,16 @@ class EventsCog(commands.Cog):
         self.tracker = bot.tracker
         self.voice_tracker = bot.voice_tracker
         self.inactivity = bot.inactivity
-        self._reaction_last_awarded: dict[tuple[int, int], datetime.datetime] = {}
+        self._reaction_last_awarded: OrderedDict[tuple[int, int], datetime.datetime] = OrderedDict()
         self._awarded_reaction_messages: OrderedDict[tuple[int, int, int], None] = OrderedDict()
         self._last_message_by_user: OrderedDict[tuple[int, int], tuple[str, datetime.datetime]] = OrderedDict()
+        self._msg_author_cache: OrderedDict[int, tuple[int, bool]] = OrderedDict()
+
+    def _cache_message_author(self, message_id: int, author_id: int, is_bot: bool) -> None:
+        self._msg_author_cache[message_id] = (author_id, is_bot)
+        self._msg_author_cache.move_to_end(message_id)
+        while len(self._msg_author_cache) > 10000:
+            self._msg_author_cache.popitem(last=False)
 
     def _should_award_reaction(
         self, guild_id: int, main_id: int, message_id: int, now: datetime.datetime
@@ -37,17 +45,27 @@ class EventsCog(commands.Cog):
             return False
 
         self._reaction_last_awarded[user_key] = now
+        self._reaction_last_awarded.move_to_end(user_key)
+        while len(self._reaction_last_awarded) > 5000:
+            self._reaction_last_awarded.popitem(last=False)
         self._awarded_reaction_messages[msg_key] = None
         while len(self._awarded_reaction_messages) > 5000:
             self._awarded_reaction_messages.popitem(last=False)
         return True
 
     def _is_duplicate_message(
-        self, guild_id: int, main_id: int, content: str, has_media: bool, now: datetime.datetime
+        self,
+        guild_id: int,
+        main_id: int,
+        content: str,
+        has_media: bool,
+        now: datetime.datetime,
+        normalized_content: str | None = None,
     ) -> bool:
         if has_media:
             return False
-        normalized = " ".join((content or "").split()).lower()
+        raw_norm = normalized_content if normalized_content is not None else " ".join((content or "").split())
+        normalized = raw_norm.lower()
         if not normalized:
             return False
 
@@ -90,11 +108,10 @@ class EventsCog(commands.Cog):
                     records_by_main[mid] = m.joined_at
 
             await self.db.activity.ensure_users_exist(guild.id, list(records_by_main.items()))
-
-            for m in human_members:
-                await self.tracker.sync_member_games(m)
-
-            await self.voice_tracker.reconcile_guild_on_ready(guild, human_members, db_sessions, now)
+            await asyncio.gather(
+                self.tracker.sync_guild_games_on_ready(guild, human_members),
+                self.voice_tracker.reconcile_guild_on_ready(guild, human_members, db_sessions, now),
+            )
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
@@ -104,12 +121,16 @@ class EventsCog(commands.Cog):
             return
 
         try:
+            self._cache_message_author(message.id, message.author.id, bool(message.author.bot))
             has_media = ActivityProcessor.is_media(message)
             main_id = Config.get_main_id(message.author.id)
-            if self._is_duplicate_message(message.guild.id, main_id, message.content, has_media, utc_now()):
+            normalized = " ".join((message.content or "").split())
+            if self._is_duplicate_message(
+                message.guild.id, main_id, message.content, has_media, utc_now(), normalized_content=normalized
+            ):
                 return
 
-            points = ActivityProcessor.calculate_message_points(message.content)
+            points = ActivityProcessor.calculate_message_points(message.content, normalized_content=normalized)
 
             await self.db.activity.record_message_activity(
                 main_id,
@@ -138,8 +159,10 @@ class EventsCog(commands.Cog):
         log.info(f"Member joined: {member} (ID: {member.id})")
         try:
             main_id = Config.get_main_id(member.id)
-            await self.db.activity.log_membership_event(main_id, member.guild.id, "JOIN", member.joined_at)
-            await self.db.activity.update_activity(main_id, member.guild.id, joined_at=member.joined_at)
+            await asyncio.gather(
+                self.db.activity.log_membership_event(main_id, member.guild.id, "JOIN", member.joined_at),
+                self.db.activity.update_activity(main_id, member.guild.id, joined_at=member.joined_at),
+            )
 
             session = getattr(self.bot, "http_session", None)
             await NotificationService.send_notification(member, Config.WELCOME, session=session)
@@ -202,11 +225,28 @@ class EventsCog(commands.Cog):
             channel = self.bot.get_channel(payload.channel_id)
             if not channel:
                 return
-            message = discord.utils.get(self.bot.cached_messages, id=payload.message_id)
-            if not message:
+
+            author_info = self._msg_author_cache.get(payload.message_id)
+            if author_info is None:
+                message = discord.utils.get(self.bot.cached_messages, id=payload.message_id)
+                if message and message.author:
+                    author_info = (message.author.id, bool(message.author.bot))
+                    self._cache_message_author(payload.message_id, *author_info)
+
+            if author_info is None and Config.LOGGING.get("archive", {}).get("enabled", False):
+                archived = await self.db.archive.get_message(payload.message_id)
+                if archived and archived.get("user_id") is not None:
+                    author_info = (int(archived["user_id"]), bool(archived.get("is_bot")))
+                    self._cache_message_author(payload.message_id, *author_info)
+
+            if author_info is None:
                 message = await channel.fetch_message(payload.message_id)
-            if message and message.author and not message.author.bot:
-                target_main_id = Config.get_main_id(message.author.id)
+                if message and message.author:
+                    author_info = (message.author.id, bool(message.author.bot))
+                    self._cache_message_author(payload.message_id, *author_info)
+
+            if author_info and not author_info[1]:
+                target_main_id = Config.get_main_id(author_info[0])
                 if target_main_id != main_id:
                     await self.db.activity.log_reaction_interaction(
                         user_id=main_id,

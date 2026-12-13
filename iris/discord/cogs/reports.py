@@ -1,3 +1,5 @@
+import asyncio
+
 import discord
 from discord import app_commands
 
@@ -99,7 +101,8 @@ class ReportsCog(IrisCog):
             payload = await self.exporter.build_export(interaction.guild, section=section, days=days)
             now = utc_now()
             filename = f"iris_export_{section}_{interaction.guild_id}_{now.strftime('%Y%m%d_%H%M%S')}.json"
-            file = text_to_discord_file(ServerExporter.to_json_text(payload), filename)
+            json_text = await asyncio.to_thread(ServerExporter.to_json_text, payload)
+            file = text_to_discord_file(json_text, filename)
             embed = self._build_export_summary_embed(
                 interaction.guild,
                 section,
@@ -150,6 +153,7 @@ class ReportsCog(IrisCog):
             app_commands.Choice(name=Messages.CHOICE_TF_ALLTIME, value="alltime"),
         ],
     )
+    @app_commands.checks.cooldown(1, 15.0, key=lambda i: (i.guild_id, i.user.id))
     async def server_analysis(self, interaction: discord.Interaction, type: str, timeframe: str):
         await interaction.response.defer(ephemeral=True)
 

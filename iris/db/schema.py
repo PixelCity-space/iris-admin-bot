@@ -88,9 +88,10 @@ async def ensure_schema(conn) -> None:
         )
     """)
     await conn.execute("ALTER TABLE voice_sessions ADD COLUMN IF NOT EXISTS is_streaming BOOLEAN")
-    await conn.execute(
-        "UPDATE voice_sessions SET is_streaming = (stream_detail LIKE '%Streaming%') WHERE is_streaming IS NULL"
-    )
+    if await conn.fetchval("SELECT 1 FROM voice_sessions WHERE is_streaming IS NULL LIMIT 1"):
+        await conn.execute(
+            "UPDATE voice_sessions SET is_streaming = (stream_detail LIKE '%Streaming%') WHERE is_streaming IS NULL"
+        )
     await conn.execute("ALTER TABLE voice_sessions ALTER COLUMN is_streaming SET DEFAULT FALSE")
 
     await conn.execute("""
@@ -201,13 +202,19 @@ async def ensure_schema(conn) -> None:
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_guild_last_active ON user_activity(guild_id, last_active)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_returned ON user_activity(guild_id) WHERE returned_at IS NOT NULL")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_stats_guild_date ON daily_stats(guild_id, date)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_stats_user_guild_date ON daily_stats(user_id, guild_id, date)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_game_stats_guild_date ON daily_game_stats(guild_id, date)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_game_stats_user_guild_date ON daily_game_stats(user_id, guild_id, date)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_sessions_guild_start ON voice_sessions(guild_id, start_time)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_sessions_guild_user ON voice_sessions(guild_id, user_id)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_sessions_guild_streaming ON voice_sessions(guild_id, start_time DESC) WHERE is_streaming = TRUE")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_overlaps_user_guild_date ON voice_overlaps(user_id1, guild_id, date)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_reaction_history_user_guild_ts ON reaction_history(user_id, guild_id, timestamp)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_membership_history_guild_ts ON membership_history(guild_id, timestamp DESC)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_role_history_guild_ts ON role_history(guild_id, timestamp DESC)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_elite_history_guild_date ON elite_history(guild_id, win_date DESC)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_game_activity_guild_role ON game_activity(guild_id, role_name)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_game_activity_inactive ON game_activity(guild_id, last_played) WHERE bot_assigned = 1")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_guild_ts ON messages(guild_id, timestamp)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_guild_channel_ts ON messages(guild_id, channel_id, timestamp)")
 

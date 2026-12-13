@@ -1,5 +1,7 @@
 """Stateful voice session, qualification, and overlap tracker."""
 
+import asyncio
+
 import discord
 
 from iris.config import Config, log
@@ -154,6 +156,15 @@ class VoiceTracker:
         db_sessions: dict[tuple[int, int], dict],
         now,
     ) -> None:
+        pending_coros = []
+        handled_keys: set[tuple[int, int]] = set()
+        channel_humans_cache: dict[int, set[int]] = {}
+        sem = asyncio.Semaphore(8)
+
+        async def _run_guarded(coro):
+            async with sem:
+                await coro
+
         for m in human_members:
             is_in_voice = (
                 m.voice
@@ -165,12 +176,15 @@ class VoiceTracker:
             session_key = (guild.id, main_id)
 
             if is_in_voice:
-                if session_key in self.active_sessions:
+                if session_key in self.active_sessions or session_key in handled_keys:
                     continue
+                handled_keys.add(session_key)
 
                 linked_accounts = InactivityService.get_linked_accounts(guild, main_id, m)
-                tier, is_streaming, stream_name = ActivityProcessor.get_best_tier(linked_accounts)
-                is_qual = ActivityProcessor.is_qualified(m)
+                tier, is_streaming, stream_name = ActivityProcessor.get_best_tier(
+                    linked_accounts, channel_humans_cache=channel_humans_cache
+                )
+                is_qual = ActivityProcessor.is_qualified(m, channel_humans_cache=channel_humans_cache)
 
                 if session_key in db_sessions:
                     sess = db_sessions[session_key]
@@ -183,19 +197,23 @@ class VoiceTracker:
                     )
                 elif ActivityProcessor.is_active_voice(linked_accounts):
                     active_channel = self._get_active_voice_channel(linked_accounts, m.voice.channel)
-                    await self._start_tracking(
-                        session_key,
-                        main_id,
-                        guild.id,
-                        active_channel.id,
-                        now,
-                        tier,
-                        is_streaming,
-                        stream_name,
-                        is_qual,
+                    pending_coros.append(
+                        _run_guarded(
+                            self._start_tracking(
+                                session_key,
+                                main_id,
+                                guild.id,
+                                active_channel.id,
+                                now,
+                                tier,
+                                is_streaming,
+                                stream_name,
+                                is_qual,
+                            )
+                        )
                     )
 
-            elif session_key in db_sessions:
+            elif session_key in db_sessions and session_key not in handled_keys:
                 linked_accounts = InactivityService.get_linked_accounts(guild, main_id, m)
                 is_someone_still_in = any(
                     other.voice
@@ -204,37 +222,59 @@ class VoiceTracker:
                     for other in linked_accounts
                 )
                 if not is_someone_still_in:
+                    handled_keys.add(session_key)
                     sess_data = db_sessions.pop(session_key)
                     prev = self.active_sessions.pop(session_key, None)
-                    await self.finalize_session(
-                        main_id,
-                        guild,
-                        0,
-                        now,
-                        sess_data["multiplier"],
-                        bool(sess_data["is_streaming"]),
-                        sess_data.get("stream_name"),
-                        prev.is_qualified if prev else False,
+                    pending_coros.append(
+                        _run_guarded(
+                            self.finalize_session(
+                                main_id,
+                                guild,
+                                0,
+                                now,
+                                sess_data["multiplier"],
+                                bool(sess_data["is_streaming"]),
+                                sess_data.get("stream_name"),
+                                prev.is_qualified if prev else False,
+                            )
+                        )
                     )
+
+        if pending_coros:
+            await asyncio.gather(*pending_coros)
 
     async def _sync_channel_members(
         self,
         guild: discord.Guild,
         channel: discord.abc.GuildChannel,
         exclude_member_id: int,
+        channel_humans_cache: dict[int, set[int]] | None = None,
     ) -> None:
+        if channel_humans_cache is None:
+            channel_humans_cache = {}
+        if channel.id not in channel_humans_cache:
+            channel_humans_cache[channel.id] = ActivityProcessor.get_channel_human_main_ids(channel)
+
+        transitions = []
+        seen_mains: set[int] = set()
         for other in channel.members:
             if other.id == exclude_member_id or other.bot:
                 continue
             m_main_id = Config.get_main_id(other.id)
+            if m_main_id in seen_mains:
+                continue
+            seen_mains.add(m_main_id)
+
             m_key = (guild.id, m_main_id)
             prev_sess = self.active_sessions.get(m_key)
             if prev_sess is None:
                 continue
 
             linked = InactivityService.get_linked_accounts(guild, m_main_id, other)
-            m_new_tier, m_new_stream, m_new_sname = ActivityProcessor.get_best_tier(linked)
-            m_new_qual = ActivityProcessor.is_qualified(other)
+            m_new_tier, m_new_stream, m_new_sname = ActivityProcessor.get_best_tier(
+                linked, channel_humans_cache=channel_humans_cache
+            )
+            m_new_qual = ActivityProcessor.is_qualified(other, channel_humans_cache=channel_humans_cache)
             if (
                 m_new_tier == prev_sess.multiplier
                 and m_new_stream == prev_sess.is_streaming
@@ -242,30 +282,41 @@ class VoiceTracker:
                 and m_new_qual == prev_sess.is_qualified
             ):
                 continue
+            transitions.append((m_key, m_main_id, other, prev_sess, m_new_tier, m_new_stream, m_new_sname, m_new_qual))
 
-            m_now = utc_now()
-            await self.finalize_session(
-                m_main_id,
-                guild,
-                channel.id,
-                m_now,
-                prev_sess.multiplier,
-                prev_sess.is_streaming,
-                prev_sess.stream_name,
-                prev_sess.is_qualified,
-                member_for_award=other,
-            )
-            await self._start_tracking(
-                m_key,
-                m_main_id,
-                guild.id,
-                channel.id,
-                m_now,
-                m_new_tier,
-                m_new_stream,
-                m_new_sname,
-                m_new_qual,
-            )
+        if not transitions:
+            return
+
+        m_now = utc_now()
+        sem = asyncio.Semaphore(5)
+
+        async def _apply_transition(item):
+            m_key, m_main_id, other, prev_sess, m_new_tier, m_new_stream, m_new_sname, m_new_qual = item
+            async with sem:
+                await self.finalize_session(
+                    m_main_id,
+                    guild,
+                    channel.id,
+                    m_now,
+                    prev_sess.multiplier,
+                    prev_sess.is_streaming,
+                    prev_sess.stream_name,
+                    prev_sess.is_qualified,
+                    member_for_award=other,
+                )
+                await self._start_tracking(
+                    m_key,
+                    m_main_id,
+                    guild.id,
+                    channel.id,
+                    m_now,
+                    m_new_tier,
+                    m_new_stream,
+                    m_new_sname,
+                    m_new_qual,
+                )
+
+        await asyncio.gather(*(_apply_transition(item) for item in transitions))
 
     async def handle_voice_state_update(self, member: discord.Member, before, after) -> None:
         if member.bot:
@@ -275,12 +326,15 @@ class VoiceTracker:
         main_id = Config.get_main_id(member.id)
         session_key = (guild.id, main_id)
         now = utc_now()
+        channel_humans_cache: dict[int, set[int]] = {}
         linked_accounts = InactivityService.get_linked_accounts(guild, main_id, member)
         active_now = ActivityProcessor.is_active_voice(linked_accounts)
-        new_tier, is_streaming, stream_name = ActivityProcessor.get_best_tier(linked_accounts)
+        new_tier, is_streaming, stream_name = ActivityProcessor.get_best_tier(
+            linked_accounts, channel_humans_cache=channel_humans_cache
+        )
 
         prev_sess = self.active_sessions.get(session_key)
-        new_qual = ActivityProcessor.is_qualified(member)
+        new_qual = ActivityProcessor.is_qualified(member, channel_humans_cache=channel_humans_cache)
         channel_changed = before.channel != after.channel
 
         if prev_sess is not None:
@@ -340,4 +394,6 @@ class VoiceTracker:
             affected_channels.append(after.channel)
 
         for channel in affected_channels:
-            await self._sync_channel_members(guild, channel, member.id)
+            await self._sync_channel_members(
+                guild, channel, member.id, channel_humans_cache=channel_humans_cache
+            )

@@ -31,6 +31,7 @@ class UserProfileStats:
     stream_minutes: float = 0.0
     spotify_minutes: float = 0.0
     last_active: datetime.datetime | None = None
+    joined_at: datetime.datetime | None = None
 
 
 class StatsEngine:
@@ -109,6 +110,7 @@ class StatsEngine:
             u_raw = await self.db.activity.get_user_data(user_id, guild.id)
             real_last_active = (u_raw.get("last_active") if u_raw else None) or now_utc
             real_spotify = (u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0
+            real_joined_at = u_raw.get("joined_at") if u_raw else None
 
             top_match = next(((i, e) for i, e in enumerate(top_entries, 1) if e.user_id == user_id), None)
             if top_match is not None:
@@ -124,6 +126,7 @@ class StatsEngine:
                     stream_minutes=entry.stream_minutes,
                     spotify_minutes=real_spotify,
                     last_active=real_last_active,
+                    joined_at=real_joined_at,
                 )
             else:
                 user_profile = await self._build_non_top_profile(
@@ -152,8 +155,12 @@ class StatsEngine:
                 self.db.activity.get_user_stats_for_period(user_id, guild.id, days),
             )
         else:
-            rank = await self.db.activity.get_user_rank(
-                user_id, guild.id, None, excluded_user_ids=excluded_ids or None
+            rank = (
+                await self.db.activity.get_user_rank(
+                    user_id, guild.id, None, excluded_user_ids=excluded_ids or None
+                )
+                if u_raw
+                else None
             )
             if u_raw:
                 u_stats = {
@@ -191,6 +198,7 @@ class StatsEngine:
             stream_minutes=u_stats["stream"],
             spotify_minutes=real_spotify if days is None else (u_stats.get("spotify", 0.0) or 0.0),
             last_active=real_last_active,
+            joined_at=u_raw.get("joined_at") if u_raw else None,
         )
 
     async def get_user_profile(

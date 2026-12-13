@@ -76,6 +76,34 @@ class LoggingCog(commands.Cog):
     def should_log_user(self, user, is_guild: bool = True) -> bool:
         return is_loggable_user(self.bot.user, user, is_guild=is_guild)
 
+    async def _get_audit_log_users_map(
+        self,
+        guild: discord.Guild,
+        action_type,
+        target_ids: set[int] | None = None,
+        max_age_seconds: int = 15,
+    ) -> dict[int, object]:
+        if not guild.me or not guild.me.guild_permissions.view_audit_log:
+            return {}
+        if target_ids is not None and not target_ids:
+            return {}
+        limit = max(5, len(target_ids) + 5) if target_ids is not None else 5
+        now = utc_now()
+        found: dict[int, object] = {}
+        try:
+            async for entry in guild.audit_logs(action=action_type, limit=limit):
+                if entry.created_at and (now - ensure_utc(entry.created_at)).total_seconds() > max_age_seconds:
+                    break
+                if entry.target:
+                    tid = entry.target.id
+                    if (target_ids is None or tid in target_ids) and tid not in found:
+                        found[tid] = entry.user
+                        if target_ids is not None and len(found) == len(target_ids):
+                            break
+        except discord.Forbidden:
+            log.warning(f"Forbidden: Could not read audit logs for {action_type} in {guild.name}.")
+        return found
+
     async def get_audit_log_user(
         self,
         guild: discord.Guild,
@@ -83,21 +111,13 @@ class LoggingCog(commands.Cog):
         target_id=None,
         max_age_seconds: int = 15,
     ):
-        if not guild.me or not guild.me.guild_permissions.view_audit_log:
-            return None
-        now = utc_now()
-        try:
-            async for entry in guild.audit_logs(action=action_type, limit=5):
-                if entry.created_at and (now - ensure_utc(entry.created_at)).total_seconds() > max_age_seconds:
-                    break
-                if target_id is None or (entry.target and entry.target.id == target_id):
-                    return entry.user
-        except discord.Forbidden:
-            log.warning(f"Forbidden: Could not read audit logs for {action_type} in {guild.name}.")
-        return None
+        target_set = {target_id} if target_id is not None else None
+        users_map = await self._get_audit_log_users_map(guild, action_type, target_set, max_age_seconds=max_age_seconds)
+        if target_id is not None:
+            return users_map.get(target_id)
+        return next(iter(users_map.values()), None)
 
-    async def _build_audit_embed(self, guild: discord.Guild, action_type, target_id, title: str, color: int):
-        user = await self.get_audit_log_user(guild, action_type, target_id)
+    def _build_audit_embed_from_user(self, user, title: str, color: int):
         if user and not self.should_log_user(user):
             return None
 
@@ -106,6 +126,10 @@ class LoggingCog(commands.Cog):
             embed.set_author(name=f"@{user.name}", icon_url=user.display_avatar.url)
             self.add_footer_info(embed, user.id)
         return embed
+
+    async def _build_audit_embed(self, guild: discord.Guild, action_type, target_id, title: str, color: int):
+        user = await self.get_audit_log_user(guild, action_type, target_id)
+        return self._build_audit_embed_from_user(user, title, color)
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
@@ -177,14 +201,17 @@ class LoggingCog(commands.Cog):
 
             archive_msg = None
             if Config.LOGGING.get("archive", {}).get("enabled", False):
-                archive_msg = await self.db.archive.get_message(payload.message_id)
+                archive_msg = await self.db.archive.get_and_update_message_content(
+                    payload.message_id,
+                    after_content,
+                    allow_update=lambda m: self._is_archived_author_allowed(m["user_id"], m["is_bot"]),
+                )
             if not archive_msg or not self._is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
                 return
 
             before_content = archive_msg["content"]
             if before_content == after_content:
                 return
-            await self.db.archive.update_message_content(payload.message_id, after_content)
 
             embed = self._build_archived_embed(
                 archive_msg, title, Config.COLOR_WARNING, fallback_message_id=payload.message_id
@@ -263,8 +290,10 @@ class LoggingCog(commands.Cog):
             changes = True
 
         if before.roles != after.roles:
-            added = [r.mention for r in after.roles if r not in before.roles]
-            removed = [r.mention for r in before.roles if r not in after.roles]
+            before_set = set(before.roles)
+            after_set = set(after.roles)
+            added = [r.mention for r in after.roles if r not in before_set]
+            removed = [r.mention for r in before.roles if r not in after_set]
             if added:
                 embed.add_field(name=Messages.FIELD_ROLES_ADDED, value=", ".join(added), inline=False)
                 changes = True
@@ -337,12 +366,20 @@ class LoggingCog(commands.Cog):
         channel_delete = self.get_log_channel("emoji_delete")
         channel_update = self.get_log_channel("emoji_update")
 
+        before_ids = {e.id for e in before}
+        after_ids = {e.id for e in after}
+
         if channel_create:
-            for emoji in after:
-                if emoji not in before:
-                    embed = await self._build_audit_embed(
-                        guild, discord.AuditLogAction.emoji_create, emoji.id,
-                        Messages.LOG_EMOJI_CREATE.format(emoji=emoji), Config.COLOR_SUCCESS,
+            created = [e for e in after if e.id not in before_ids]
+            if created:
+                creators = await self._get_audit_log_users_map(
+                    guild, discord.AuditLogAction.emoji_create, {e.id for e in created}
+                )
+                for emoji in created:
+                    embed = self._build_audit_embed_from_user(
+                        creators.get(emoji.id),
+                        Messages.LOG_EMOJI_CREATE.format(emoji=emoji),
+                        Config.COLOR_SUCCESS,
                     )
                     if embed:
                         embed.add_field(name=Messages.FIELD_NAME, value=emoji.name, inline=True)
@@ -350,11 +387,16 @@ class LoggingCog(commands.Cog):
                         await self._send_embed(channel_create, embed)
 
         if channel_delete:
-            for emoji in before:
-                if emoji not in after:
-                    embed = await self._build_audit_embed(
-                        guild, discord.AuditLogAction.emoji_delete, emoji.id,
-                        Messages.LOG_EMOJI_DELETE.format(emoji=f":{emoji.name}:"), Config.COLOR_DANGER,
+            deleted = [e for e in before if e.id not in after_ids]
+            if deleted:
+                deleters = await self._get_audit_log_users_map(
+                    guild, discord.AuditLogAction.emoji_delete, {e.id for e in deleted}
+                )
+                for emoji in deleted:
+                    embed = self._build_audit_embed_from_user(
+                        deleters.get(emoji.id),
+                        Messages.LOG_EMOJI_DELETE.format(emoji=f":{emoji.name}:"),
+                        Config.COLOR_DANGER,
                     )
                     if embed:
                         embed.add_field(name="ID", value=emoji.id, inline=True)
@@ -362,12 +404,20 @@ class LoggingCog(commands.Cog):
 
         if channel_update:
             before_by_id = {e.id: e for e in before}
-            for a_emoji in after:
-                b_emoji = before_by_id.get(a_emoji.id)
-                if b_emoji and a_emoji.name != b_emoji.name:
-                    embed = await self._build_audit_embed(
-                        guild, discord.AuditLogAction.emoji_update, a_emoji.id,
-                        Messages.LOG_EMOJI_UPDATE.format(emoji=a_emoji), Config.COLOR_WARNING,
+            renamed = [
+                (before_by_id[a_emoji.id], a_emoji)
+                for a_emoji in after
+                if a_emoji.id in before_by_id and a_emoji.name != before_by_id[a_emoji.id].name
+            ]
+            if renamed:
+                updaters = await self._get_audit_log_users_map(
+                    guild, discord.AuditLogAction.emoji_update, {a.id for _b, a in renamed}
+                )
+                for b_emoji, a_emoji in renamed:
+                    embed = self._build_audit_embed_from_user(
+                        updaters.get(a_emoji.id),
+                        Messages.LOG_EMOJI_UPDATE.format(emoji=a_emoji),
+                        Config.COLOR_WARNING,
                     )
                     if embed:
                         embed.add_field(name=Messages.FIELD_NAME_CHANGE, value=f"`:{b_emoji.name}:` → `:{a_emoji.name}:`", inline=False)

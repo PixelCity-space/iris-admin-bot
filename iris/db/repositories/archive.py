@@ -81,6 +81,32 @@ class ArchiveRepository(BaseRepository):
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE messages SET content = $1 WHERE message_id = $2", new_content, message_id)
 
+    async def get_and_update_message_content(
+        self,
+        message_id: int,
+        new_content: str,
+        allow_update=None,
+    ) -> dict | None:
+        """Fetch an archived message and update its content on a single pooled connection if changed."""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT user_id, username, is_bot, content, attachments, timestamp FROM messages WHERE message_id = $1",
+                message_id,
+            )
+            if not row:
+                return None
+            msg = {
+                "user_id": row["user_id"],
+                "username": row["username"],
+                "is_bot": bool(row["is_bot"]),
+                "content": row["content"],
+                "attachments": row["attachments"],
+                "timestamp": row["timestamp"],
+            }
+            if msg["content"] != new_content and (allow_update is None or allow_update(msg)):
+                await conn.execute("UPDATE messages SET content = $1 WHERE message_id = $2", new_content, message_id)
+            return msg
+
     async def get_message(self, message_id: int) -> dict | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(

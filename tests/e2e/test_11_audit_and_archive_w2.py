@@ -5,9 +5,11 @@ from types import SimpleNamespace
 
 import discord
 
+from iris.config import Config
 from iris.discord.cogs.archive import ArchiveCog
+from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
-from tests.e2e.harness import FakeInteraction
+from tests.e2e.harness import FakeInteraction, FakeMessage
 
 
 class FakeEmoji:
@@ -156,3 +158,101 @@ async def test_scenario_82_historical_sync_marks_forbidden_channel_completed_per
     state = await db.archive.get_sync_state(guild.id, vault.id)
     assert state["is_completed"] is True
     assert (guild.id, vault.id) in archive_cog._completed_sync_channels
+
+
+async def test_scenario_98_bulk_emoji_audit_logs_single_request_and_reaction_skips_fetch(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    mod_x = guild.add_member(777, "mod_x")
+    alice = guild.add_member(111, "alice")
+    bob = guild.add_member(222, "bob")
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    new_emojis = [FakeEmoji(900 + i, f"e_{i}") for i in range(6)]
+    for e in new_emojis:
+        guild.audit_entries.append(
+            SimpleNamespace(action=discord.AuditLogAction.emoji_create, target=SimpleNamespace(id=e.id), user=mod_x, created_at=now)
+        )
+
+    audit_calls = {"count": 0}
+    orig_audit_logs = guild.audit_logs
+
+    def spy_audit_logs(*args, **kwargs):
+        audit_calls["count"] += 1
+        return orig_audit_logs(*args, **kwargs)
+
+    monkeypatch.setattr(guild, "audit_logs", spy_audit_logs)
+    log_cog = LoggingCog(bot)
+    await log_cog.on_guild_emojis_update(guild, [], new_emojis)
+
+    assert audit_calls["count"] == 1
+    assert len(refs["logs"].messages) == 6
+    assert all(m.embeds[0].author.name == f"@{mod_x.name}" for m in refs["logs"].messages)
+
+    # Archived message author resolves from PostgreSQL without hitting Discord fetch_message REST API.
+    await db.archive.insert_message(9501, guild.id, refs["general"].id, bob.id, bob.name, False, "old post", "", now)
+
+    async def forbidden_fetch(_msg_id):
+        raise AssertionError("fetch_message should not be called when message exists in archive/cache")
+
+    monkeypatch.setattr(refs["general"], "fetch_message", forbidden_fetch)
+    events_cog = EventsCog(bot)
+    await events_cog.on_raw_reaction_add(
+        SimpleNamespace(
+            guild_id=guild.id,
+            channel_id=refs["general"].id,
+            user_id=alice.id,
+            member=alice,
+            message_id=9501,
+            emoji="🔥",
+        )
+    )
+    social = await db.activity.get_user_social_stats(alice.id, guild.id, days=30)
+    assert social["top_emoji"] == "🔥"
+    assert social["top_target"] == bob.id
+
+
+async def test_scenario_99_get_user_rank_preserves_ties_and_excludes_alts(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    bob = guild.add_member(222, "bob")
+    charlie = guild.add_member(333, "charlie")
+    alt_charlie = guild.add_member(444, "alt_charlie")
+    monkeypatch.setattr(Config, "USER_MAPPING", {alt_charlie.id: charlie.id})
+
+    await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=100.0)
+    await db.activity.record_message_activity(bob.id, guild.id, refs["general"].id, points=100.0)
+    await db.activity.record_message_activity(charlie.id, guild.id, refs["general"].id, points=50.0)
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO user_activity (user_id, guild_id, points_total) VALUES ($1, $2, 999.0)",
+            alt_charlie.id, guild.id,
+        )
+
+    excluded = [alt_charlie.id]
+    assert await db.activity.get_user_rank(alice.id, guild.id, None, excluded) == 1
+    assert await db.activity.get_user_rank(bob.id, guild.id, None, excluded) == 1
+    assert await db.activity.get_user_rank(charlie.id, guild.id, None, excluded) == 3
+    assert await db.activity.get_user_rank(999999, guild.id, None, excluded) is None
+    assert await db.activity.get_user_rank(charlie.id, guild.id, 7, excluded) == 3
+
+
+async def test_scenario_100_stage2_returned_at_cache_skips_repeat_db_reads(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    charlie = guild.add_member(112, "charlie", roles=[guild.default_role, refs["r_s1"]])
+
+    calls = {"count": 0}
+    orig_get_user_data = db.activity.get_user_data
+
+    async def spy_get_user_data(*args, **kwargs):
+        calls["count"] += 1
+        return await orig_get_user_data(*args, **kwargs)
+
+    monkeypatch.setattr(db.activity, "get_user_data", spy_get_user_data)
+
+    cog = EventsCog(bot)
+    await cog.on_message(FakeMessage(9601, refs["general"], charlie, content="back online now"))
+    await cog.on_message(FakeMessage(9602, refs["general"], charlie, content="second message within 60s"))
+    await cog.on_message(FakeMessage(9603, refs["general"], charlie, content="third message within 60s"))
+
+    assert refs["r_s2"] in charlie.roles
+    assert calls["count"] == 0

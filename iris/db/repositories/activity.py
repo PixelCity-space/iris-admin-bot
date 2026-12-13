@@ -125,37 +125,43 @@ class ActivityRepository(BaseRepository):
         now = to_naive_utc(utc_now())
         async with self.pool.acquire() as conn:
             await conn.execute("""
-                INSERT INTO user_activity (user_id, guild_id, last_active, media_count, points_total)
-                VALUES ($1, $2, $3, 1, $4)
-                ON CONFLICT(user_id, guild_id) DO UPDATE SET
-                    last_active = EXCLUDED.last_active,
-                    media_count = user_activity.media_count + 1,
-                    points_total = user_activity.points_total + EXCLUDED.points_total
-            """, user_id, guild_id, now, points)
-            await conn.execute("""
-                INSERT INTO daily_stats (user_id, guild_id, channel_id, date, media_count, points)
-                VALUES ($1, $2, $3, $4, 1, $5)
-                ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
-                    media_count = daily_stats.media_count + 1,
-                    points = daily_stats.points + EXCLUDED.points
-            """, user_id, guild_id, channel_id, today, points)
+                WITH ua AS (
+                    INSERT INTO user_activity (user_id, guild_id, last_active, media_count, points_total)
+                    VALUES ($1, $2, $3, 1, $4)
+                    ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                        last_active = EXCLUDED.last_active,
+                        media_count = user_activity.media_count + 1,
+                        points_total = user_activity.points_total + EXCLUDED.points_total
+                ),
+                ds AS (
+                    INSERT INTO daily_stats (user_id, guild_id, channel_id, date, media_count, points)
+                    VALUES ($1, $2, $5, $6, 1, $4)
+                    ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
+                        media_count = daily_stats.media_count + 1,
+                        points = daily_stats.points + EXCLUDED.points
+                )
+                SELECT 1
+            """, user_id, guild_id, now, points, channel_id, today)
 
     async def add_spotify_minutes(self, user_id: int, guild_id: int, minutes: float) -> None:
         today = utc_today()
         now = to_naive_utc(utc_now())
         async with self.pool.acquire() as conn:
             await conn.execute("""
-                INSERT INTO user_activity (user_id, guild_id, last_active, spotify_minutes)
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT(user_id, guild_id) DO UPDATE SET
-                    spotify_minutes = user_activity.spotify_minutes + EXCLUDED.spotify_minutes
-            """, user_id, guild_id, now, minutes)
-            await conn.execute("""
-                INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes)
-                VALUES ($1, $2, 0, $3, $4)
-                ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
-                    spotify_minutes = daily_stats.spotify_minutes + EXCLUDED.spotify_minutes
-            """, user_id, guild_id, today, minutes)
+                WITH ua AS (
+                    INSERT INTO user_activity (user_id, guild_id, last_active, spotify_minutes)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                        spotify_minutes = user_activity.spotify_minutes + EXCLUDED.spotify_minutes
+                ),
+                ds AS (
+                    INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes)
+                    VALUES ($1, $2, 0, $5, $4)
+                    ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
+                        spotify_minutes = daily_stats.spotify_minutes + EXCLUDED.spotify_minutes
+                )
+                SELECT 1
+            """, user_id, guild_id, now, minutes, today)
 
     async def add_voice_minutes(
         self,
@@ -224,6 +230,17 @@ class ActivityRepository(BaseRepository):
                 GROUP BY date ORDER BY date ASC
             """, user_id, guild_id, cutoff_date)
 
+    async def get_user_daily_stats_window(self, user_id: int, guild_id: int, days: int):
+        """Fetch per-day aggregated messages, points, and voice minutes for the last N days."""
+        cutoff_date = utc_today() - datetime.timedelta(days=days)
+        async with self.pool.acquire() as conn:
+            return await conn.fetch("""
+                SELECT date, SUM(messages) as messages, SUM(points) as points, SUM(voice_minutes) as voice
+                FROM daily_stats
+                WHERE user_id = $1 AND guild_id = $2 AND date >= $3
+                GROUP BY date ORDER BY date ASC
+            """, user_id, guild_id, cutoff_date)
+
     async def get_user_join_date(self, user_id: int, guild_id: int):
         async with self.pool.acquire() as conn:
             return await conn.fetchval(
@@ -249,18 +266,30 @@ class ActivityRepository(BaseRepository):
                         FROM daily_stats
                         WHERE guild_id = $1 AND date >= $2 AND NOT (user_id = ANY($4::bigint[]))
                         GROUP BY user_id
+                    ),
+                    target AS (
+                        SELECT total_points FROM period_points WHERE user_id = $3
                     )
-                    SELECT rank FROM (
-                        SELECT user_id, RANK() OVER (ORDER BY total_points DESC) as rank
-                        FROM period_points
-                    ) s WHERE user_id = $3
+                    SELECT CASE WHEN EXISTS (SELECT 1 FROM target)
+                        THEN 1 + (
+                            SELECT COUNT(*) FROM period_points
+                            WHERE total_points > (SELECT total_points FROM target)
+                        )
+                        ELSE NULL END
                 """, guild_id, cutoff, user_id, excluded)
             return await conn.fetchval("""
-                SELECT rank FROM (
-                    SELECT user_id, RANK() OVER (ORDER BY points_total DESC) as rank
-                    FROM user_activity
-                    WHERE guild_id = $1 AND NOT (user_id = ANY($3::bigint[]))
-                ) s WHERE user_id = $2
+                WITH target AS (
+                    SELECT points_total FROM user_activity
+                    WHERE user_id = $2 AND guild_id = $1 AND NOT (user_id = ANY($3::bigint[]))
+                )
+                SELECT CASE WHEN EXISTS (SELECT 1 FROM target)
+                    THEN 1 + (
+                        SELECT COUNT(*) FROM user_activity
+                        WHERE guild_id = $1
+                          AND NOT (user_id = ANY($3::bigint[]))
+                          AND points_total > (SELECT points_total FROM target)
+                    )
+                    ELSE NULL END
             """, guild_id, user_id, excluded)
 
     async def get_leaderboard_data(
@@ -322,17 +351,14 @@ class ActivityRepository(BaseRepository):
         cutoff_date = utc_today() - datetime.timedelta(days=days)
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow("""
+                WITH rx AS (
+                    SELECT emoji, target_user_id
+                    FROM reaction_history
+                    WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
+                )
                 SELECT
-                    (
-                        SELECT emoji FROM reaction_history
-                        WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
-                        GROUP BY emoji ORDER BY COUNT(*) DESC LIMIT 1
-                    ) AS top_emoji,
-                    (
-                        SELECT target_user_id FROM reaction_history
-                        WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
-                        GROUP BY target_user_id ORDER BY COUNT(*) DESC LIMIT 1
-                    ) AS top_target,
+                    (SELECT emoji FROM rx GROUP BY emoji ORDER BY COUNT(*) DESC LIMIT 1) AS top_emoji,
+                    (SELECT target_user_id FROM rx GROUP BY target_user_id ORDER BY COUNT(*) DESC LIMIT 1) AS top_target,
                     (
                         SELECT channel_id FROM daily_stats
                         WHERE user_id = $1 AND guild_id = $2 AND date >= $4 AND channel_id != 0
@@ -368,6 +394,18 @@ class ActivityRepository(BaseRepository):
                 INSERT INTO role_history (user_id, guild_id, role_name, action, timestamp)
                 VALUES ($1, $2, $3, $4, $5)
             """, user_id, guild_id, role_name, action, ts)
+
+    async def log_roles_batch(self, records: list[tuple[int, int, str, str]]) -> None:
+        """Batch-insert (user_id, guild_id, role_name, action) role history rows."""
+        if not records:
+            return
+        ts = to_naive_utc(utc_now())
+        params = [(uid, gid, role_name, action, ts) for uid, gid, role_name, action in records]
+        async with self.pool.acquire() as conn:
+            await conn.executemany("""
+                INSERT INTO role_history (user_id, guild_id, role_name, action, timestamp)
+                VALUES ($1, $2, $3, $4, $5)
+            """, params)
 
     async def get_role_history(self, guild_id: int, limit: int = 300):
         async with self.pool.acquire() as conn:

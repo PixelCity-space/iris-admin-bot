@@ -23,6 +23,7 @@ class ActivityProcessor:
 
     _compiled_patterns_src: tuple[str, ...] = ()
     _compiled_patterns: list[re.Pattern] = []
+    _repeat_char_re: re.Pattern = re.compile(r"(.)\1{2,}")
 
     @classmethod
     def _get_media_patterns(cls) -> list[re.Pattern]:
@@ -32,19 +33,19 @@ class ActivityProcessor:
             cls._compiled_patterns_src = current
         return cls._compiled_patterns
 
-    @staticmethod
-    def _effective_message_text(content: str) -> str:
-        normalized = " ".join((content or "").split())
+    @classmethod
+    def _effective_message_text(cls, content: str, normalized_content: str | None = None) -> str:
+        normalized = normalized_content if normalized_content is not None else " ".join((content or "").split())
         if not normalized:
             return ""
-        collapsed_chars = re.sub(r"(.)\1{2,}", r"\1\1\1", normalized)
+        collapsed_chars = cls._repeat_char_re.sub(r"\1\1\1", normalized)
         unique_words = dict.fromkeys(w.lower() for w in collapsed_chars.split())
         return " ".join(unique_words)
 
     @classmethod
-    def calculate_message_points(cls, content: str) -> float:
+    def calculate_message_points(cls, content: str, normalized_content: str | None = None) -> float:
         score = Config.POINTS_MESSAGE_BASE
-        effective = cls._effective_message_text(content)
+        effective = cls._effective_message_text(content, normalized_content=normalized_content)
         length_bonus = len(effective) / Config.POINTS_MESSAGE_SCALE
         score += min(length_bonus, Config.POINTS_MESSAGE_MAX)
         return score
@@ -64,9 +65,22 @@ class ActivityProcessor:
         return cls.contains_media(message.content)
 
     @staticmethod
-    def has_human_peer(channel, main_id: int) -> bool:
+    def get_channel_human_main_ids(channel) -> set[int]:
+        """Collect unique non-bot main user IDs currently in a voice channel."""
+        if not channel:
+            return set()
+        return {
+            Config.get_main_id(m.id)
+            for m in getattr(channel, "members", ())
+            if not m.bot
+        }
+
+    @staticmethod
+    def has_human_peer(channel, main_id: int, human_main_ids: set[int] | None = None) -> bool:
         if not channel:
             return False
+        if human_main_ids is not None:
+            return len(human_main_ids) > 1 or (len(human_main_ids) == 1 and main_id not in human_main_ids)
         return any(
             not m.bot and Config.get_main_id(m.id) != main_id
             for m in getattr(channel, "members", ())
@@ -89,7 +103,11 @@ class ActivityProcessor:
         return any(cls._is_active_member_voice(m) for m in members)
 
     @classmethod
-    def get_voice_components(cls, member: discord.Member | None):
+    def get_voice_components(
+        cls,
+        member: discord.Member | None,
+        channel_humans_cache: dict[int, set[int]] | None = None,
+    ):
         if not cls._is_active_member_voice(member):
             if member and member.voice and member.voice.channel:
                 ch = member.voice.channel
@@ -101,7 +119,15 @@ class ActivityProcessor:
             return 0, 0, 0, None, False, "Inactive"
 
         main_id = Config.get_main_id(member.id)
-        if not cls.has_human_peer(member.voice.channel, main_id):
+        ch = member.voice.channel
+        human_main_ids = None
+        if channel_humans_cache is not None:
+            human_main_ids = channel_humans_cache.get(ch.id)
+            if human_main_ids is None:
+                human_main_ids = cls.get_channel_human_main_ids(ch)
+                channel_humans_cache[ch.id] = human_main_ids
+
+        if not cls.has_human_peer(ch, main_id, human_main_ids=human_main_ids):
             return 0, 0, 0, None, False, "Solo"
 
         base = 1 if (member.voice.self_mute or member.voice.mute) else Config.POINTS_VOICE
@@ -127,7 +153,10 @@ class ActivityProcessor:
         return base, stream_bonus, video_bonus, stream_name, is_streaming, desc
 
     @staticmethod
-    def get_best_tier(members: list[discord.Member]):
+    def get_best_tier(
+        members: list[discord.Member],
+        channel_humans_cache: dict[int, set[int]] | None = None,
+    ):
         if not members:
             return 0, False, "Inactive"
 
@@ -138,7 +167,9 @@ class ActivityProcessor:
         has_any_streaming = False
 
         for m in members:
-            base, s_bonus, v_bonus, s_name, _, _ = ActivityProcessor.get_voice_components(m)
+            base, s_bonus, v_bonus, s_name, _, _ = ActivityProcessor.get_voice_components(
+                m, channel_humans_cache=channel_humans_cache
+            )
             if base > best_base:
                 best_base = base
             if s_bonus > max_stream_bonus:
@@ -164,7 +195,11 @@ class ActivityProcessor:
         return final_tier, has_any_streaming, desc
 
     @classmethod
-    def is_qualified(cls, member: discord.Member | None) -> bool:
+    def is_qualified(
+        cls,
+        member: discord.Member | None,
+        channel_humans_cache: dict[int, set[int]] | None = None,
+    ) -> bool:
         if not member or member.bot:
             return False
         if any(role.id in Config.BASIC_MEMBER_EXCLUDED_ROLES for role in member.roles):
@@ -173,5 +208,12 @@ class ActivityProcessor:
             return False
         if member.voice.self_mute or member.voice.mute:
             return False
-        return cls.has_human_peer(member.voice.channel, Config.get_main_id(member.id))
+        ch = member.voice.channel
+        human_main_ids = None
+        if channel_humans_cache is not None:
+            human_main_ids = channel_humans_cache.get(ch.id)
+            if human_main_ids is None:
+                human_main_ids = cls.get_channel_human_main_ids(ch)
+                channel_humans_cache[ch.id] = human_main_ids
+        return cls.has_human_peer(ch, Config.get_main_id(member.id), human_main_ids=human_main_ids)
 

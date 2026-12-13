@@ -1,6 +1,7 @@
 """Structured JSON server snapshot builder for owner exports."""
 
 import asyncio
+from collections import Counter
 import datetime
 import json
 import math
@@ -41,8 +42,26 @@ def _resolve_member_name(guild: discord.Guild, user_id: int) -> str | None:
     return member.display_name if member else None
 
 
+def _is_custom_role(target: Any, default_role: Any) -> bool:
+    """Return True for non-default guild roles (supports discord.Role and duck-typed test doubles)."""
+    return target != default_role and hasattr(target, "is_default") and not target.is_default()
+
+
 def build_server_section(guild: discord.Guild) -> tuple[dict[str, Any], dict[str, int]]:
     """Build structured role and channel metadata for the guild."""
+    role_explicit_channels: dict[int, list[str]] = {}
+    for ch in guild.channels:
+        is_voice = getattr(ch, "type", None) in (discord.ChannelType.voice, discord.ChannelType.stage_voice)
+        for target, ow in ch.overwrites.items():
+            if _is_custom_role(target, guild.default_role):
+                if ow.view_channel is True or (ow.connect is True and is_voice):
+                    role_explicit_channels.setdefault(target.id, []).append(f"#{ch.name}")
+
+    role_member_counts: Counter[int] = Counter()
+    for member in guild.members:
+        for role in member.roles:
+            role_member_counts[role.id] += 1
+
     roles_sorted = sorted(guild.roles, key=lambda r: r.position, reverse=True)
     roles_out: list[dict[str, Any]] = []
     for role in roles_sorted:
@@ -51,23 +70,15 @@ def build_server_section(guild: discord.Guild) -> tuple[dict[str, Any], dict[str
         elevated = [
             perm for perm in _ELEVATED_PERMISSIONS if getattr(role.permissions, perm, False)
         ]
-        explicit_channels = [
-            f"#{ch.name}"
-            for ch in guild.channels
-            if (
-                (ow := ch.overwrites_for(role)).view_channel is True
-                or (ow.connect is True and isinstance(ch, discord.VoiceChannel))
-            )
-        ]
         roles_out.append({
             "id": role.id,
             "name": role.name,
             "position": role.position,
             "color": f"#{role.color.value:06x}",
-            "member_count": len(role.members),
+            "member_count": role_member_counts.get(role.id, 0),
             "is_admin": bool(role.permissions.administrator),
             "elevated_permissions": elevated,
-            "explicit_channel_access": explicit_channels,
+            "explicit_channel_access": role_explicit_channels.get(role.id, []),
         })
 
     channels_sorted = sorted(
@@ -89,9 +100,7 @@ def build_server_section(guild: discord.Guild) -> tuple[dict[str, Any], dict[str
             else [
                 {"id": target.id, "name": target.name}
                 for target, ow in ch.overwrites.items()
-                if isinstance(target, discord.Role)
-                and target != guild.default_role
-                and ow.view_channel is True
+                if _is_custom_role(target, guild.default_role) and ow.view_channel is True
             ]
         )
         channels_out.append({

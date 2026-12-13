@@ -95,6 +95,8 @@ class VoiceRepository(BaseRepository):
             records.append((partner_id, user_id, guild_id, today, mins))
         if not records:
             return
+        # Deterministic lock ordering prevents PostgreSQL deadlocks under concurrent voice updates.
+        records.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
         async with self.pool.acquire() as conn:
             await conn.executemany("""
                 INSERT INTO voice_overlaps (user_id1, user_id2, guild_id, date, overlap_minutes)

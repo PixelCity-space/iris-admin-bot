@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 
 import discord
 from discord import app_commands
@@ -8,7 +9,7 @@ from iris.config import Config, Messages, log
 from iris.discord.base import IrisCog
 from iris.rendering.charts import draw_user_activity_chart, render_chart_async
 from iris.ui.views import ModernLeaderboardView, ModernProfileView
-from iris.utils import ensure_utc, utc_now
+from iris.utils import ensure_utc, utc_now, utc_today
 
 
 class StatsCog(IrisCog):
@@ -41,7 +42,8 @@ class StatsCog(IrisCog):
 
     async def _prepare_profile(self, interaction, target_user, main_id, timeframe="me"):
         tf_norm = "alltime" if timeframe == "me" else timeframe
-        profile, social, partners, top_games, monthly_stats, avg_voice, joined_at, daily_rows = await asyncio.gather(
+        window_days = max(7, Config.SOCIAL_STATS_DAYS)
+        profile, social, partners, top_games, avg_voice, window_rows = await asyncio.gather(
             self.engine.get_user_profile(
                 interaction.guild,
                 target_user,
@@ -51,17 +53,21 @@ class StatsCog(IrisCog):
             self.db.activity.get_user_social_stats(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
             self.db.voice.get_top_voice_partners(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
             self.db.games.get_user_top_games(main_id, interaction.guild_id, limit=3),
-            self.db.activity.get_user_stats_for_period(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
             self.db.voice.get_user_average_voice_duration(main_id, interaction.guild_id),
-            self.db.activity.get_user_join_date(main_id, interaction.guild_id),
-            self.db.activity.get_user_daily_activity(main_id, interaction.guild_id, days=7),
+            self.db.activity.get_user_daily_stats_window(main_id, interaction.guild_id, days=window_days),
         )
 
         if not profile:
             return None, None
         user = profile.user
+        joined_at = profile.joined_at
 
-        avg_daily = monthly_stats.get("messages", 0) / Config.SOCIAL_STATS_DAYS
+        today = utc_today()
+        social_cutoff = today - datetime.timedelta(days=Config.SOCIAL_STATS_DAYS)
+        chart_cutoff = today - datetime.timedelta(days=7)
+
+        monthly_messages = sum((r["messages"] or 0) for r in window_rows if r["date"] >= social_cutoff)
+        avg_daily = monthly_messages / Config.SOCIAL_STATS_DAYS
 
         now_utc = utc_now()
         tenure_days = (now_utc - ensure_utc(joined_at)).days if joined_at else 0
@@ -69,7 +75,11 @@ class StatsCog(IrisCog):
 
         chart_file = None
         chart_url = None
-        daily_activity = [(r[0], r[1], r[2]) for r in daily_rows]
+        daily_activity = [
+            (r["date"], r["points"], r["voice"])
+            for r in window_rows
+            if r["date"] >= chart_cutoff
+        ]
 
         session_key = (interaction.guild_id, main_id)
         if daily_activity and session_key in self.bot.voice_tracker.active_sessions:

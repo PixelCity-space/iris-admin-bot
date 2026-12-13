@@ -1,5 +1,7 @@
 """Inactivity stage role transitions and Basic Member role award logic."""
 
+import asyncio
+
 import discord
 
 from iris.config import Config, log
@@ -11,6 +13,7 @@ class InactivityService:
 
     def __init__(self, bot):
         self.bot = bot
+        self._stage2_returned_at: dict[tuple[int, int], object] = {}
 
     @property
     def db(self):
@@ -43,24 +46,35 @@ class InactivityService:
         if not has_stage1 and not needs_stage2_check:
             return
 
-        data = await self.db.activity.get_user_data(main_id, member.guild.id) if needs_stage2_check else None
+        cache_key = (member.guild.id, main_id)
+        returned_at = None
+        if needs_stage2_check:
+            if cache_key in self._stage2_returned_at:
+                returned_at = self._stage2_returned_at[cache_key]
+            else:
+                data = await self.db.activity.get_user_data(main_id, member.guild.id)
+                returned_at = data.get("returned_at") if data else None
+                self._stage2_returned_at[cache_key] = returned_at
         now = utc_now()
 
         for m in all_linked:
             if stage1_role and stage1_role in m.roles:
                 try:
+                    role_ops = [m.remove_roles(stage1_role)]
                     if stage2_role and stage2_role not in m.roles:
-                        await m.add_roles(stage2_role)
-                    await m.remove_roles(stage1_role)
+                        role_ops.append(m.add_roles(stage2_role))
+                    await asyncio.gather(*role_ops)
                     await self.db.activity.set_returned_at(main_id, member.guild.id, now)
+                    self._stage2_returned_at[cache_key] = now
                 except discord.Forbidden:
                     log.warning(f"Forbidden: Could not toggle Stage 1/2 roles for {m.display_name} in {member.guild.name}.")
-            elif stage2_role and stage2_role in m.roles and data and data["returned_at"]:
-                delta = now - ensure_utc(data["returned_at"])
+            elif stage2_role and stage2_role in m.roles and returned_at:
+                delta = now - ensure_utc(returned_at)
                 if 60 <= delta.total_seconds() <= (Config.STAGE_2_GRACE_DAYS * 24 * 3600):
                     try:
                         await m.remove_roles(stage2_role)
                         await self.db.activity.set_returned_at(main_id, member.guild.id, None)
+                        self._stage2_returned_at.pop(cache_key, None)
                     except discord.Forbidden:
                         log.warning(f"Forbidden: Could not remove Stage 2 role from {m.display_name} in {member.guild.name}.")
 
@@ -109,15 +123,11 @@ class InactivityService:
                 continue
 
             data = await self.db.activity.get_inactive_users(guild.id, Config.STAGE_1_DAYS)
-            for uid, d in data.items():
-                if Config.get_main_id(uid) != uid:
-                    continue
-                members = self.get_linked_accounts(guild, uid)
-                if not members:
-                    continue
+            sem = asyncio.Semaphore(5)
 
+            async def _process_member_inactivity(uid: int, d: dict, m: discord.Member) -> None:
                 inactive_days = (now - ensure_utc(d["last_active"])).days
-                for m in members:
+                async with sem:
                     if inactive_days >= Config.STAGE_1_DAYS:
                         if r1 not in m.roles:
                             try:
@@ -125,6 +135,7 @@ class InactivityService:
                                 if r2 and r2 in m.roles:
                                     await m.remove_roles(r2)
                                 await self.db.activity.set_returned_at(uid, guild.id, None)
+                                self._stage2_returned_at.pop((guild.id, uid), None)
                                 log.info(
                                     f"Inactivity check: Assigned Stage 1 role '{r1.name}' to {m.display_name} ({inactive_days}d inactive) in {guild.name}."
                                 )
@@ -148,3 +159,13 @@ class InactivityService:
                                     )
                             if removed:
                                 await self.db.activity.set_returned_at(uid, guild.id, None)
+                                self._stage2_returned_at.pop((guild.id, uid), None)
+
+            coros = []
+            for uid, d in data.items():
+                if Config.get_main_id(uid) != uid:
+                    continue
+                for m in self.get_linked_accounts(guild, uid):
+                    coros.append(_process_member_inactivity(uid, d, m))
+            if coros:
+                await asyncio.gather(*coros)

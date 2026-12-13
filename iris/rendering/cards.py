@@ -1,17 +1,38 @@
 import asyncio
+from collections import OrderedDict
 from functools import lru_cache
+import hashlib
 import io
 import os
 import random
+import time
 
 import aiohttp
 from PIL import Image, ImageDraw, ImageFont
 
 from iris.config import Config, log
 
+_REMOTE_IMAGE_TTL_SECONDS = 300.0
+_REMOTE_IMAGE_CACHE: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
+_LOCAL_IMAGE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_PREPARED_BG_CACHE: OrderedDict[tuple[str | bytes, int, int, str, int], Image.Image] = OrderedDict()
 
-async def fetch_image(url: str, session: aiohttp.ClientSession | None = None) -> bytes | None:
-    """Download image bytes with timeout, reusing a shared session when provided."""
+
+async def fetch_image(
+    url: str,
+    session: aiohttp.ClientSession | None = None,
+    use_cache: bool = False,
+) -> bytes | None:
+    """Download image bytes with timeout, reusing a shared session and optional TTL cache."""
+    if use_cache:
+        cached = _REMOTE_IMAGE_CACHE.get(url)
+        if cached is not None:
+            ts, data = cached
+            if (time.monotonic() - ts) < _REMOTE_IMAGE_TTL_SECONDS:
+                _REMOTE_IMAGE_CACHE.move_to_end(url)
+                return data
+            _REMOTE_IMAGE_CACHE.pop(url, None)
+
     timeout = aiohttp.ClientTimeout(total=15)
 
     async def _do_get(active_session: aiohttp.ClientSession) -> bytes | None:
@@ -22,9 +43,16 @@ async def fetch_image(url: str, session: aiohttp.ClientSession | None = None) ->
 
     try:
         if session is not None:
-            return await _do_get(session)
-        async with aiohttp.ClientSession(timeout=timeout) as temp_session:
-            return await _do_get(temp_session)
+            data = await _do_get(session)
+        else:
+            async with aiohttp.ClientSession(timeout=timeout) as temp_session:
+                data = await _do_get(temp_session)
+        if data is not None and use_cache:
+            _REMOTE_IMAGE_CACHE[url] = (time.monotonic(), data)
+            _REMOTE_IMAGE_CACHE.move_to_end(url)
+            while len(_REMOTE_IMAGE_CACHE) > 16:
+                _REMOTE_IMAGE_CACHE.popitem(last=False)
+        return data
     except Exception as e:
         log.error(f"Failed to fetch image from {url}: {e}")
     return None
@@ -32,6 +60,9 @@ async def fetch_image(url: str, session: aiohttp.ClientSession | None = None) ->
 
 def _read_local_image(path_str: str) -> bytes | None:
     """Load an image file relative to workspace root or assets directory."""
+    if path_str in _LOCAL_IMAGE_CACHE:
+        _LOCAL_IMAGE_CACHE.move_to_end(path_str)
+        return _LOCAL_IMAGE_CACHE[path_str]
     candidates = [path_str] if os.path.isabs(path_str) else [
         os.path.join(Config.ROOT_DIR, path_str),
         os.path.join(Config.ASSETS_DIR, path_str),
@@ -40,7 +71,12 @@ def _read_local_image(path_str: str) -> bytes | None:
         if os.path.isfile(candidate):
             try:
                 with open(candidate, "rb") as f:
-                    return f.read()
+                    data = f.read()
+                _LOCAL_IMAGE_CACHE[path_str] = data
+                _LOCAL_IMAGE_CACHE.move_to_end(path_str)
+                while len(_LOCAL_IMAGE_CACHE) > 16:
+                    _LOCAL_IMAGE_CACHE.popitem(last=False)
+                return data
             except OSError as e:
                 log.error(f"Failed to read local image {candidate}: {e}")
                 return None
@@ -67,10 +103,71 @@ def _is_hex_color(value: str) -> bool:
     return len(stripped) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in stripped)
 
 
+@lru_cache(maxsize=16)
 def _create_rounded_mask(w: int, h: int, radius: int) -> Image.Image:
     mask = Image.new("L", (w, h), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, w, h), radius, fill=255)
     return mask
+
+
+@lru_cache(maxsize=16)
+def _create_circle_mask(size: int) -> Image.Image:
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+    return mask
+
+
+@lru_cache(maxsize=16)
+def _create_avatar_ring_base(ring_size: int, ring_color_rgba: tuple[int, int, int, int]) -> Image.Image:
+    ring = Image.new("RGBA", (ring_size, ring_size), (0, 0, 0, 0))
+    ImageDraw.Draw(ring).ellipse((0, 0, ring_size, ring_size), fill=ring_color_rgba)
+    return ring
+
+
+def _prepare_bg_layer(
+    bg_bytes: bytes,
+    inner_width: int,
+    inner_height: int,
+    overlay_color_hex: str,
+    overlay_opacity: int,
+    bg_cache_id: str | None = None,
+) -> Image.Image | None:
+    digest_or_id: str | bytes = bg_cache_id if bg_cache_id is not None else hashlib.blake2b(bg_bytes, digest_size=16).digest()
+    cache_key = (digest_or_id, inner_width, inner_height, str(overlay_color_hex), int(overlay_opacity))
+    cached = _PREPARED_BG_CACHE.get(cache_key)
+    if cached is not None:
+        _PREPARED_BG_CACHE.move_to_end(cache_key)
+        return cached
+
+    try:
+        bg_image = Image.open(io.BytesIO(bg_bytes)).convert("RGBA")
+        aspect_bg = bg_image.width / bg_image.height
+        aspect_target = inner_width / inner_height
+        if aspect_bg > aspect_target:
+            new_width = int(aspect_bg * inner_height)
+            bg_image = bg_image.resize((new_width, inner_height), Image.LANCZOS)
+            left = (new_width - inner_width) // 2
+            inner_bg = bg_image.crop((left, 0, left + inner_width, inner_height))
+        else:
+            new_height = int(inner_width / aspect_bg)
+            bg_image = bg_image.resize((inner_width, new_height), Image.LANCZOS)
+            top = (new_height - inner_height) // 2
+            inner_bg = bg_image.crop((0, top, inner_width, top + inner_height))
+
+        opacity = max(0, min(255, int(overlay_opacity)))
+        overlay_rgba = hex_to_rgba(overlay_color_hex, (0, 0, 0, 255))
+        dark_overlay = Image.new("RGBA", inner_bg.size, (overlay_rgba[0], overlay_rgba[1], overlay_rgba[2], opacity))
+        inner_bg = Image.alpha_composite(inner_bg, dark_overlay)
+        inner_bg.putalpha(_create_rounded_mask(inner_width, inner_height, 15))
+    except Exception as e:
+        log.error(f"Error opening background image: {e}")
+        return None
+
+    _PREPARED_BG_CACHE[cache_key] = inner_bg
+    _PREPARED_BG_CACHE.move_to_end(cache_key)
+    while len(_PREPARED_BG_CACHE) > 16:
+        _PREPARED_BG_CACHE.popitem(last=False)
+    return inner_bg
 
 
 @lru_cache(maxsize=4)
@@ -152,6 +249,7 @@ def _render_welcome_card_sync(
     main_text: str,
     sub_text: str,
     style_config: dict,
+    bg_cache_id: str | None = None,
 ) -> io.BytesIO:
     width = style_config.get("card_width", 800)
     height = style_config.get("card_height", 300)
@@ -182,29 +280,9 @@ def _render_welcome_card_sync(
         inner_bg = Image.new("RGBA", (inner_width, inner_height), solid_color_rgba)
         inner_bg.putalpha(_create_rounded_mask(inner_width, inner_height, 15))
     elif bg_bytes:
-        try:
-            bg_image = Image.open(io.BytesIO(bg_bytes)).convert("RGBA")
-            aspect_bg = bg_image.width / bg_image.height
-            aspect_target = inner_width / inner_height
-            if aspect_bg > aspect_target:
-                new_width = int(aspect_bg * inner_height)
-                bg_image = bg_image.resize((new_width, inner_height), Image.LANCZOS)
-                left = (new_width - inner_width) // 2
-                inner_bg = bg_image.crop((left, 0, left + inner_width, inner_height))
-            else:
-                new_height = int(inner_width / aspect_bg)
-                bg_image = bg_image.resize((inner_width, new_height), Image.LANCZOS)
-                top = (new_height - inner_height) // 2
-                inner_bg = bg_image.crop((0, top, inner_width, top + inner_height))
-
-            opacity = max(0, min(255, int(overlay_opacity)))
-            overlay_rgba = hex_to_rgba(overlay_color_hex, (0, 0, 0, 255))
-            dark_overlay = Image.new("RGBA", inner_bg.size, (overlay_rgba[0], overlay_rgba[1], overlay_rgba[2], opacity))
-            inner_bg = Image.alpha_composite(inner_bg, dark_overlay)
-            inner_bg.putalpha(_create_rounded_mask(inner_width, inner_height, 15))
-        except Exception as e:
-            log.error(f"Error opening background image: {e}")
-            inner_bg = None
+        inner_bg = _prepare_bg_layer(
+            bg_bytes, inner_width, inner_height, overlay_color_hex, overlay_opacity, bg_cache_id=bg_cache_id
+        )
 
     if inner_bg:
         canvas.paste(inner_bg, (padding_x, padding_y), inner_bg)
@@ -219,14 +297,11 @@ def _render_welcome_card_sync(
         avatar = Image.new("RGBA", (150, 150), (100, 100, 100, 255))
 
     avatar = avatar.resize((avatar_size, avatar_size), Image.LANCZOS)
-    mask = Image.new("L", avatar.size, 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, avatar_size, avatar_size), fill=255)
-    avatar.putalpha(mask)
+    avatar.putalpha(_create_circle_mask(avatar_size))
 
     ring_size = avatar_size + 8
-    ring = Image.new("RGBA", (ring_size, ring_size), (0, 0, 0, 0))
     ring_color_rgba = hex_to_rgba(avatar_ring_color_hex, (255, 255, 255, 255))
-    ImageDraw.Draw(ring).ellipse((0, 0, ring_size, ring_size), fill=ring_color_rgba)
+    ring = _create_avatar_ring_base(ring_size, ring_color_rgba).copy()
     ring.paste(avatar, (4, 4), avatar)
 
     main_font_path = _find_font_path(_MAIN_FONT_CANDIDATES)
@@ -260,7 +335,7 @@ def _render_welcome_card_sync(
     measure_draw.text(((width - stw) // 2, sub_y), sub_text, fill=sub_color_rgba, font=font_sub)
 
     buffer = io.BytesIO()
-    canvas.save(buffer, format="PNG")
+    canvas.save(buffer, format="PNG", compress_level=1)
     buffer.seek(0)
     return buffer
 
@@ -274,7 +349,9 @@ async def get_welcome_card(
     session: aiohttp.ClientSession | None = None,
 ) -> io.BytesIO:
     bg_bytes = None
+    bg_cache_id: str | None = None
     solid_color_rgba = None
+    bg_coro = None
 
     if bg_urls:
         bg_choice = str(random.choice(bg_urls)).strip()
@@ -282,11 +359,22 @@ async def get_welcome_card(
             color_str = bg_choice if bg_choice.startswith("#") else f"#{bg_choice}"
             solid_color_rgba = hex_to_rgba(color_str, (40, 40, 40, 255))
         elif bg_choice.startswith(("http://", "https://")):
-            bg_bytes = await fetch_image(bg_choice, session=session)
+            bg_cache_id = bg_choice
+            bg_coro = fetch_image(bg_choice, session=session, use_cache=True)
         else:
-            bg_bytes = await asyncio.to_thread(_read_local_image, bg_choice)
+            bg_cache_id = bg_choice
+            bg_coro = asyncio.to_thread(_read_local_image, bg_choice)
 
-    avatar_bytes = await fetch_image(avatar_url, session=session) if avatar_url else None
+    avatar_coro = fetch_image(avatar_url, session=session) if avatar_url else None
+    if bg_coro is not None and avatar_coro is not None:
+        bg_bytes, avatar_bytes = await asyncio.gather(bg_coro, avatar_coro)
+    elif bg_coro is not None:
+        bg_bytes = await bg_coro
+        avatar_bytes = None
+    elif avatar_coro is not None:
+        avatar_bytes = await avatar_coro
+    else:
+        avatar_bytes = None
 
     return await asyncio.to_thread(
         _render_welcome_card_sync,
@@ -296,4 +384,5 @@ async def get_welcome_card(
         main_text,
         sub_text,
         style_config,
+        bg_cache_id,
     )

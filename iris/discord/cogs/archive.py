@@ -1,10 +1,14 @@
 """Background message archive, historical backfill, and retention pruning cog."""
 
+import asyncio
+
 import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, log
 from iris.discord.checks import is_loggable_user
+
+_LIVE_ARCHIVE_BATCH_SIZE = 25
 
 
 class ArchiveCog(commands.Cog):
@@ -15,6 +19,8 @@ class ArchiveCog(commands.Cog):
         self.db = bot.db
         self._completed_sync_channels: set[tuple[int, int]] = set()
         self._guild_sync_states: dict[int, dict[int, dict]] = {}
+        self._pending_messages: list[tuple] = []
+        self._flush_lock = asyncio.Lock()
 
     async def _save_sync_state(
         self, guild_id: int, channel_id: int, oldest_message_id: int | None, is_completed: bool
@@ -32,10 +38,36 @@ class ArchiveCog(commands.Cog):
             self.prune_archive_loop.start()
         if not self.historical_sync_loop.is_running():
             self.historical_sync_loop.start()
+        if not self.flush_archive_loop.is_running():
+            self.flush_archive_loop.start()
 
     def cog_unload(self):
         self.prune_archive_loop.cancel()
         self.historical_sync_loop.cancel()
+        self.flush_archive_loop.cancel()
+        if self._pending_messages:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self.flush_pending_messages())
+            except RuntimeError:
+                pass
+
+    async def flush_pending_messages(self) -> None:
+        """Flush buffered live messages to PostgreSQL in a single batch."""
+        async with self._flush_lock:
+            if not self._pending_messages:
+                return
+            batch = self._pending_messages
+            self._pending_messages = []
+        try:
+            await self.db.archive.insert_messages_batch(batch)
+        except Exception as e:
+            log.error(f"Error flushing {len(batch)} archived messages: {e}", exc_info=True)
+
+    @tasks.loop(seconds=2.0)
+    async def flush_archive_loop(self):
+        if self._pending_messages:
+            await self.flush_pending_messages()
 
     @tasks.loop(hours=24)
     async def prune_archive_loop(self):
@@ -72,12 +104,13 @@ class ArchiveCog(commands.Cog):
         for guild in self.bot.guilds:
             if not guild.me:
                 continue
-            unread_candidates = [
-                ch for ch in guild.text_channels
-                if (guild.id, ch.id) not in self._completed_sync_channels
-                and ch.permissions_for(guild.me).read_message_history
-                and ch.permissions_for(guild.me).read_messages
-            ]
+            unread_candidates = []
+            for ch in guild.text_channels:
+                if (guild.id, ch.id) in self._completed_sync_channels:
+                    continue
+                perms = ch.permissions_for(guild.me)
+                if perms.read_message_history and perms.read_messages:
+                    unread_candidates.append(ch)
             if not unread_candidates:
                 self._guild_sync_states.pop(guild.id, None)
                 continue
@@ -160,7 +193,7 @@ class ArchiveCog(commands.Cog):
             return
         try:
             attachments = "\n".join(a.url for a in message.attachments) if message.attachments else ""
-            await self.db.archive.insert_message(
+            record = (
                 message.id,
                 message.guild.id,
                 message.channel.id,
@@ -171,6 +204,12 @@ class ArchiveCog(commands.Cog):
                 attachments,
                 message.created_at,
             )
+            if self.flush_archive_loop.is_running():
+                self._pending_messages.append(record)
+                if len(self._pending_messages) >= _LIVE_ARCHIVE_BATCH_SIZE:
+                    await self.flush_pending_messages()
+            else:
+                await self.db.archive.insert_message(*record)
         except Exception as e:
             log.error(f"Error archiving message {message.id}: {e}", exc_info=True)
 

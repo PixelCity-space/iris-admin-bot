@@ -84,9 +84,14 @@ class ModernProfileView(discord.ui.LayoutView):
         super().__init__()
         self.timeframe = timeframe
         user = profile.user
+        rank_label = (
+            f"#{profile.rank}. {Messages.PROFILE_RANK}"
+            if profile.rank is not None
+            else Messages.PROFILE_UNRANKED
+        )
         container_items = [
             discord.ui.Section(
-                f"# {user.display_name} • #{profile.rank}. {Messages.PROFILE_RANK}\n{Messages.PROFILE_SUBTITLE}",
+                f"# {user.display_name} • {rank_label}\n{Messages.PROFILE_SUBTITLE}",
                 accessory=discord.ui.Thumbnail(user.display_avatar.url),
             ),
             discord.ui.Separator(),

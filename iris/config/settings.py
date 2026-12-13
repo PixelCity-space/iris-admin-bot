@@ -65,14 +65,14 @@ class Config:
         cls.STAGE_1_ROLE_ID = roles.get("stage_1_id", 0)
         cls.STAGE_2_ROLE_ID = roles.get("stage_2_id", 0)
         cls.BASIC_MEMBER_ROLE_ID = roles.get("basic_member_role_id", 0)
-        cls.BASIC_MEMBER_EXCLUDED_ROLES = roles.get("basic_member_excluded_roles", [])
+        cls.BASIC_MEMBER_EXCLUDED_ROLES = frozenset(roles.get("basic_member_excluded_roles", []))
         cls.ELITE_EXCLUDE_ROLE_ID = roles.get("elite_exclude_role_id", 0)
 
         channels = bot_cfg.get("channels", {})
         cls.GUILD_ID = channels.get("guild_id", 0)
         cls.ADMIN_CHANNEL_ID = channels.get("admin_id", 0)
         cls.AFK_CHANNEL_ID = channels.get("afk_id", 0)
-        cls.EXCLUDED_CHANNELS = channels.get("excluded", [])
+        cls.EXCLUDED_CHANNELS = frozenset(channels.get("excluded", []))
 
         ui = bot_cfg.get("ui", {})
         cls.PREFIX = ui.get("prefix", "!")
@@ -164,6 +164,8 @@ class Config:
     @classmethod
     def get_linked_user_ids(cls, user_id: int) -> tuple[int, ...]:
         """Return (main_id, *alt_ids) in O(1) using the pre-indexed reverse map."""
+        if not cls.USER_MAPPING:
+            return (user_id,)
         if getattr(cls, "_main_to_alts_src", None) != cls.USER_MAPPING:
             cls._rebuild_main_to_alts()
         main_id = cls.get_main_id(user_id)
