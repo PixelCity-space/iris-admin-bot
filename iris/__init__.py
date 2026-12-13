@@ -1,0 +1,2 @@
+"""Iris Discord Bot package."""
+

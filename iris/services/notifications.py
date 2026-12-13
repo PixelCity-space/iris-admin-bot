@@ -1,0 +1,159 @@
+import random
+
+import aiohttp
+import discord
+
+from iris.config import log
+from iris.rendering.cards import get_welcome_card
+from iris.utils import parse_color, utc_now
+
+
+class NotificationService:
+    @staticmethod
+    def _fmt(text: str, member: discord.Member, boost_count: int = 0) -> str:
+        if not text:
+            return text
+
+        guild = member.guild
+        member_count = sum(1 for m in guild.members if not m.bot)
+
+        return (
+            text.replace("{user.mention}", member.mention)
+            .replace("{user.name}", member.name)
+            .replace("{user.display_name}", member.display_name)
+            .replace("{guild.name}", guild.name)
+            .replace("{member_count}", str(member_count))
+            .replace("{boost_count}", str(boost_count))
+        )
+
+    @staticmethod
+    def _resolve_icon(value: str, member: discord.Member) -> str | None:
+        if not value:
+            return None
+        if value == "{user.avatar}":
+            return member.display_avatar.url if member.display_avatar else None
+        if value == "{guild.icon}":
+            return member.guild.icon.url if member.guild.icon else None
+        return value
+
+    @classmethod
+    async def send_notification(
+        cls,
+        member: discord.Member,
+        config: dict,
+        mode_override: str | None = None,
+        session: aiohttp.ClientSession | None = None,
+    ) -> None:
+        if not config or not config.get("enabled", False):
+            return
+
+        channel_id = config.get("channel_id")
+        if not channel_id:
+            return
+
+        channel = member.guild.get_channel(channel_id)
+        if not channel:
+            log.warning(f"Notification channel {channel_id} not found in {member.guild.name}")
+            return
+
+        mode = mode_override or config.get("mode", "image")
+        boost_count = member.guild.premium_subscription_count or 0
+
+        if mode == "image":
+            await cls._send_image_card(channel, member, config, boost_count, session=session)
+        else:
+            await cls._send_embed(channel, member, config, boost_count)
+
+    @classmethod
+    async def _send_image_card(
+        cls,
+        channel,
+        member: discord.Member,
+        config: dict,
+        boost_count: int,
+        session: aiohttp.ClientSession | None = None,
+    ) -> None:
+        try:
+            greeting = cls._fmt(config.get("greeting", ""), member, boost_count)
+            bg_urls = config.get("images", [])
+
+            main_text = cls._fmt(config.get("card_main_text", "{user.name}"), member, boost_count)
+            sub_text = cls._fmt(config.get("card_sub_text", ""), member, boost_count)
+            avatar_url = member.display_avatar.url if member.display_avatar else None
+
+            image_buffer = await get_welcome_card(
+                avatar_url=avatar_url,
+                main_text=main_text,
+                sub_text=sub_text,
+                bg_urls=bg_urls,
+                style_config=config,
+                session=session,
+            )
+
+            file = discord.File(fp=image_buffer, filename="notification.png")
+            await channel.send(content=greeting or None, file=file)
+        except Exception as e:
+            log.error(f"Failed to send image card: {e}")
+            await channel.send(content=cls._fmt(config.get("greeting", member.mention), member, boost_count))
+
+    @classmethod
+    async def _send_embed(cls, channel, member: discord.Member, config: dict, boost_count: int) -> None:
+        try:
+            color = parse_color(config.get("color", "0x3498DB"))
+            description = cls._fmt(config.get("description", ""), member, boost_count)
+            title = cls._fmt(config.get("title", ""), member, boost_count) if config.get("title") else None
+            title_url = config.get("title_url", "") or None
+
+            embed = discord.Embed(
+                title=title,
+                url=title_url,
+                description=description or None,
+                color=color,
+            )
+
+            if config.get("show_timestamp", False):
+                embed.timestamp = utc_now()
+
+            header_text = config.get("header_text", "")
+            if header_text:
+                header_text = cls._fmt(header_text, member, boost_count)
+                header_icon = cls._resolve_icon(config.get("header_icon", ""), member)
+                header_url = config.get("header_url", "") or None
+                embed.set_author(name=header_text, icon_url=header_icon, url=header_url)
+
+            thumb_url = cls._resolve_icon(config.get("thumbnail", ""), member)
+            if thumb_url:
+                embed.set_thumbnail(url=thumb_url)
+
+            for field in config.get("fields", []):
+                f_name = field.get("name", "")
+                f_val = field.get("value", "")
+                if f_name and f_val:
+                    embed.add_field(
+                        name=cls._fmt(f_name, member, boost_count),
+                        value=cls._fmt(f_val, member, boost_count),
+                        inline=field.get("inline", False),
+                    )
+
+            images = config.get("images", [])
+            img_url = ""
+            if isinstance(images, list) and images:
+                img_url = random.choice(images)
+            elif isinstance(images, str) and images:
+                img_url = images
+
+            if img_url and not img_url.startswith("#") and len(img_url) > 8:
+                embed.set_image(url=img_url)
+
+            footer_text = config.get("footer_text", "")
+            if footer_text:
+                footer_text = cls._fmt(footer_text, member, boost_count)
+                footer_icon = cls._resolve_icon(config.get("footer_icon", ""), member)
+                embed.set_footer(text=footer_text, icon_url=footer_icon)
+
+            greeting = cls._fmt(config.get("greeting", ""), member, boost_count)
+            await channel.send(content=greeting or None, embed=embed)
+        except Exception as e:
+            log.error(f"Failed to send notification embed: {e}")
+            await channel.send(content=cls._fmt(config.get("greeting", member.mention), member, boost_count))
+

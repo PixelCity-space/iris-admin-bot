@@ -1,0 +1,100 @@
+import os
+import sys
+import traceback
+
+import aiohttp
+import discord
+from discord.ext import commands
+
+from iris.config import Config, Messages, log
+from iris.db import DBManager
+from iris.services.activity import VoiceSession
+from iris.services.game_tracker import GameTracker
+from iris.services.stats import StatsEngine
+from iris.ui.icons import Icons
+
+
+class IrisBot(commands.Bot):
+    def __init__(self):
+        intents = discord.Intents.default()
+        intents.members = True
+        intents.messages = True
+        intents.voice_states = True
+        intents.reactions = True
+        intents.message_content = True
+        intents.presences = True
+        intents.emojis_and_stickers = True
+
+        super().__init__(command_prefix=Config.PREFIX, intents=intents, help_command=None)
+
+        self.db = DBManager()
+        self.tracker = GameTracker(self.db, self)
+        self.engine = StatsEngine(self.db, self)
+        self.http_session: aiohttp.ClientSession | None = None
+
+        # Keyed by (guild_id, main_id) to keep multi-guild state isolated.
+        self.active_voice_sessions: dict[tuple[int, int], VoiceSession] = {}
+
+    async def setup_hook(self):
+        self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
+
+        await self.db.initialize()
+        self.tree.clear_commands(guild=None)
+        self.tree.on_error = self._on_app_command_error
+
+        cogs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "discord", "cogs")
+        for filename in sorted(os.listdir(cogs_dir)):
+            if filename.endswith(".py") and filename != "__init__.py":
+                try:
+                    await self.load_extension(f"iris.discord.cogs.{filename[:-3]}")
+                    log.info(f"Loaded extension: {filename}")
+                except Exception as e:
+                    log.error(f"Failed to load extension {filename}: {e}", exc_info=True)
+
+        log.info(f"Extensions loaded. Use {Config.PREFIX}sync{Config.SUFFIX} to propagate slash commands.")
+
+    async def _on_app_command_error(
+        self,
+        interaction: discord.Interaction,
+        error: discord.app_commands.AppCommandError,
+    ) -> None:
+        if isinstance(error, discord.app_commands.CommandOnCooldown):
+            msg = Messages.ERR_COOLDOWN.format(retry_after=error.retry_after)
+        elif isinstance(error, discord.app_commands.CheckFailure):
+            msg = Messages.ERR_NO_PERMISSION
+        else:
+            log.error(f"Unhandled app command error: {error}", exc_info=True)
+            msg = Messages.ERR_GENERIC.format(e=error)
+
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+
+    async def close(self):
+        if self.http_session is not None and not self.http_session.closed:
+            await self.http_session.close()
+        await self.db.close()
+        await super().close()
+
+
+def main() -> None:
+    try:
+        Icons.setup(Config)
+        Messages.load_language(Config.LANGUAGE)
+        log.info(Messages.LOG_UI_INIT)
+        log.info(Messages.LOG_BOT_START)
+
+        val_error = Config.validate()
+        if val_error:
+            log.error(f"Config Error: {val_error}")
+            sys.exit(1)
+
+        log.info(Messages.LOG_CONNECTING)
+        bot = IrisBot()
+        bot.run(Config.TOKEN)
+    except Exception as e:
+        log.critical(f"Critical error during startup: {e}", exc_info=True)
+        traceback.print_exc()
+        sys.exit(1)
+

@@ -4,36 +4,32 @@
 # Database
 activity.db
 database.db
+message_archive.db
+message_archive.db-journal
 
-# Logs
+# Logs & generated reports
+logs/
+activity_bot.log
 role_log.txt
 report_*.txt
 
 # Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
 .Python
 env/
 venv/
+.venv/
 pip-log.txt
 pip-delete-this-directory.txt
-.venv
-.env
-.venv
 pip-wheel-metadata/
+.pytest_cache/
+.ruff_cache/
 
 # IDEs
 .vscode/
 .idea/
 
-activity_bot.log
-
-# Logging Archive
-message_archive.db
-message_archive.db-journal
-
-# wsl1 specific
+# OS
 *.Identifier
-
