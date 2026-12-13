@@ -8,9 +8,10 @@ from discord.ext import commands
 
 from iris.config import Config, Messages, log
 from iris.db import DBManager
-from iris.services.activity import VoiceSession
 from iris.services.game_tracker import GameTracker
+from iris.services.inactivity import InactivityService
 from iris.services.stats import StatsEngine
+from iris.services.voice_tracker import VoiceTracker
 from iris.ui.icons import Icons
 
 
@@ -29,11 +30,10 @@ class IrisBot(commands.Bot):
 
         self.db = DBManager()
         self.tracker = GameTracker(self.db, self)
+        self.inactivity = InactivityService(self)
+        self.voice_tracker = VoiceTracker(self)
         self.engine = StatsEngine(self.db, self)
         self.http_session: aiohttp.ClientSession | None = None
-
-        # Keyed by (guild_id, main_id) to keep multi-guild state isolated.
-        self.active_voice_sessions: dict[tuple[int, int], VoiceSession] = {}
 
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
@@ -66,10 +66,13 @@ class IrisBot(commands.Bot):
             log.error(f"Unhandled app command error: {error}", exc_info=True)
             msg = Messages.ERR_GENERIC.format(e=error)
 
-        if interaction.response.is_done():
-            await interaction.followup.send(msg, ephemeral=True)
-        else:
-            await interaction.response.send_message(msg, ephemeral=True)
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except discord.HTTPException as resp_err:
+            log.warning(f"Failed to send error response for app command: {resp_err}")
 
     async def close(self):
         if self.http_session is not None and not self.http_session.closed:
@@ -97,4 +100,3 @@ def main() -> None:
         log.critical(f"Critical error during startup: {e}", exc_info=True)
         traceback.print_exc()
         sys.exit(1)
-

@@ -1,0 +1,22 @@
+{
+    "thresholds": {
+        "stage_1_days": 14,
+        "stage_2_grace_days": 7,
+        "inactive_game_days": 60,
+        "social_stats_days": 30,
+        "check_interval_hours": 12,
+        "elites_win_threshold": 5,
+        "variety_min_minutes": 30,
+        "basic_member_time_threshold_minutes": 15
+    },
+    "scoring": {
+        "points_message_base": 1,
+        "points_message_scale": 10,
+        "points_message_max": 100,
+        "points_reaction": 5,
+        "points_voice_per_min": 2,
+        "points_voice_streaming_bonus": 2,
+        "points_voice_video_bonus": 1,
+        "points_media_bonus": 3
+    }
+}

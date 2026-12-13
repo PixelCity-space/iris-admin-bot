@@ -45,7 +45,7 @@ class PresenceCog(commands.Cog):
                         name=Messages.PRESENCE_WATCHING_PLAYERS.replace("{count}", str(len(playing))),
                     )
                 elif stat_type == "voice":
-                    count = len(self.bot.active_voice_sessions)
+                    count = len(self.bot.voice_tracker.active_sessions)
                     activity = discord.Activity(
                         type=discord.ActivityType.listening,
                         name=Messages.PRESENCE_LISTENING_VOICE.replace("{count}", str(count)),
@@ -65,7 +65,7 @@ class PresenceCog(commands.Cog):
                 if elites:
                     cat, uid = random.choice(list(elites.items()))
                     user = self.bot.get_user(uid)
-                    name = user.display_name if user else f"User {uid}"
+                    name = user.display_name if user else Messages.LB_UNKNOWN_USER.format(id=uid)
                     cat_map = {
                         "spotify": Messages.CAT_SPOTIFY,
                         "gamer_total": Messages.CAT_GAMER_TOTAL,
@@ -83,7 +83,7 @@ class PresenceCog(commands.Cog):
 
             elif category == "games":
                 if self.bot.guilds:
-                    stats = await self.db.games.get_game_stats_report(self.bot.guilds[0].id, timeframe="monthly")
+                    stats = await self.db.games.get_game_stats_report(self.bot.guilds[0].id, timeframe="monthly", limit=1)
                     if stats:
                         top_game = stats[0][0]
                         activity = discord.Activity(
@@ -109,7 +109,7 @@ class PresenceCog(commands.Cog):
                 await self.bot.change_presence(activity=activity)
                 log.debug(f"Presence updated to: {activity.name}")
         except Exception as e:
-            log.error(f"Error updating presence rotation: {e}")
+            log.error(f"Error updating presence rotation: {e}", exc_info=True)
 
     @presence_task.before_loop
     async def before_presence_task(self):

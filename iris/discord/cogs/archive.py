@@ -1,0 +1,180 @@
+"""Background message archive, historical backfill, and retention pruning cog."""
+
+import discord
+from discord.ext import commands, tasks
+
+from iris.config import Config, log
+from iris.discord.checks import is_loggable_user
+
+
+class ArchiveCog(commands.Cog):
+    """Archives guild messages to PostgreSQL and syncs channel history."""
+
+    def __init__(self, bot):
+        self.bot = bot
+        self.db = bot.db
+        self._completed_sync_channels: set[tuple[int, int]] = set()
+        self._guild_sync_states: dict[int, dict[int, dict]] = {}
+
+    async def _save_sync_state(
+        self, guild_id: int, channel_id: int, oldest_message_id: int | None, is_completed: bool
+    ) -> None:
+        await self.db.archive.update_sync_state(guild_id, channel_id, oldest_message_id, is_completed)
+        self._guild_sync_states.setdefault(guild_id, {})[channel_id] = {
+            "oldest_message_id": oldest_message_id,
+            "is_completed": is_completed,
+        }
+        if is_completed:
+            self._completed_sync_channels.add((guild_id, channel_id))
+
+    def cog_load(self):
+        if not self.prune_archive_loop.is_running():
+            self.prune_archive_loop.start()
+        if not self.historical_sync_loop.is_running():
+            self.historical_sync_loop.start()
+
+    def cog_unload(self):
+        self.prune_archive_loop.cancel()
+        self.historical_sync_loop.cancel()
+
+    @tasks.loop(hours=24)
+    async def prune_archive_loop(self):
+        archive_cfg = Config.LOGGING.get("archive", {})
+        if not archive_cfg.get("enabled", False):
+            return
+
+        retention = archive_cfg.get("retention_days", 30)
+        try:
+            count = await self.db.archive.prune_database(retention if retention > 0 else None)
+            if count > 0:
+                log.info(f"Message archive pruned {count} old messages.")
+        except Exception as e:
+            log.error(f"Error in prune_archive_loop: {e}", exc_info=True)
+
+    @prune_archive_loop.before_loop
+    async def before_prune(self):
+        await self.bot.wait_until_ready()
+
+    @tasks.loop(seconds=60.0)
+    async def historical_sync_loop(self):
+        archive_cfg = Config.LOGGING.get("archive", {})
+        sync_cfg = archive_cfg.get("historical_sync", {})
+        if not sync_cfg.get("enabled", False) or not archive_cfg.get("enabled", False):
+            self.historical_sync_loop.change_interval(seconds=60.0)
+            return
+
+        delay = max(1, int(sync_cfg.get("delay_seconds", 10)))
+        batch = sync_cfg.get("batch_size", 100)
+        fetch_limit = min(100, batch) if batch > 0 else 100
+
+        channel_to_sync = None
+        sync_state = None
+        for guild in self.bot.guilds:
+            if not guild.me:
+                continue
+            unread_candidates = [
+                ch for ch in guild.text_channels
+                if (guild.id, ch.id) not in self._completed_sync_channels
+                and ch.permissions_for(guild.me).read_message_history
+                and ch.permissions_for(guild.me).read_messages
+            ]
+            if not unread_candidates:
+                self._guild_sync_states.pop(guild.id, None)
+                continue
+
+            states = self._guild_sync_states.get(guild.id)
+            if states is None:
+                states = await self.db.archive.get_sync_states_for_guild(guild.id)
+                self._guild_sync_states[guild.id] = states
+
+            for ch in unread_candidates:
+                state = states.get(ch.id, {"oldest_message_id": None, "is_completed": False})
+                if state["is_completed"]:
+                    self._completed_sync_channels.add((guild.id, ch.id))
+                elif channel_to_sync is None:
+                    channel_to_sync = ch
+                    sync_state = state
+
+            if channel_to_sync:
+                break
+
+        if not channel_to_sync:
+            self.historical_sync_loop.change_interval(seconds=60.0)
+            return
+
+        self.historical_sync_loop.change_interval(seconds=delay)
+        before_obj = discord.Object(id=sync_state["oldest_message_id"]) if sync_state["oldest_message_id"] else None
+        try:
+            messages = [m async for m in channel_to_sync.history(limit=fetch_limit, before=before_obj)]
+            if not messages:
+                await self._save_sync_state(
+                    channel_to_sync.guild.id,
+                    channel_to_sync.id,
+                    sync_state["oldest_message_id"],
+                    True,
+                )
+                log.info(f"Historical archive sync COMPLETED for #{channel_to_sync.name}")
+            else:
+                records = [
+                    (
+                        m.id,
+                        m.guild.id,
+                        m.channel.id,
+                        m.author.id,
+                        m.author.name,
+                        m.author.bot,
+                        m.content,
+                        "\n".join(a.url for a in m.attachments) if m.attachments else "",
+                        m.created_at,
+                    )
+                    for m in messages
+                    if is_loggable_user(self.bot.user, m.author, is_guild=True)
+                ]
+                if records:
+                    await self.db.archive.insert_messages_batch(records)
+
+                oldest_id = messages[-1].id
+                await self._save_sync_state(channel_to_sync.guild.id, channel_to_sync.id, oldest_id, False)
+                log.info(
+                    f"Historical archive sync: Saved {len(records)}/{len(messages)} messages from #{channel_to_sync.name}..."
+                )
+        except discord.Forbidden:
+            await self._save_sync_state(
+                channel_to_sync.guild.id,
+                channel_to_sync.id,
+                sync_state["oldest_message_id"],
+                True,
+            )
+        except Exception as e:
+            log.error(f"Error during historical sync for {channel_to_sync.name}: {e}", exc_info=True)
+
+    @historical_sync_loop.before_loop
+    async def before_historical_sync(self):
+        await self.bot.wait_until_ready()
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message):
+        if not Config.LOGGING.get("archive", {}).get("enabled", False):
+            return
+        if not is_loggable_user(self.bot.user, message.author, bool(message.guild)):
+            return
+        try:
+            attachments = "\n".join(a.url for a in message.attachments) if message.attachments else ""
+            await self.db.archive.insert_message(
+                message.id,
+                message.guild.id,
+                message.channel.id,
+                message.author.id,
+                message.author.name,
+                message.author.bot,
+                message.content,
+                attachments,
+                message.created_at,
+            )
+        except Exception as e:
+            log.error(f"Error archiving message {message.id}: {e}", exc_info=True)
+
+
+async def setup(bot):
+    await bot.add_cog(ArchiveCog(bot))
+

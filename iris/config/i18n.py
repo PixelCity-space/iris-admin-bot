@@ -14,46 +14,24 @@ _current_lang = "hu"
 _FEEDBACK_ICONS: dict[str, str] = {
     "error_generic": "ERROR",
     "ERR_STATS_LOAD": "ERROR",
-    "DB_RESET_ERROR": "ERROR",
     "ERR_GENERIC": "ERROR",
-    "ERR_WRONG_GUILD": "ERROR",
-    "ERR_LAYOUT_TEST": "ERROR",
-    "ERR_INVALID_ID": "ERROR",
-    "ERR_CONFIG_SAVE": "ERROR",
     "RR_ERROR_ROLE_NOT_FOUND": "ERROR",
     "RR_ERROR_GENERIC": "ERROR",
     "no_permission": "WARNING",
     "admin_only": "WARNING",
     "ERR_NO_DATA": "WARNING",
     "ERR_NO_DATA_PERIOD": "WARNING",
-    "ERR_STATS_CHANNEL": "WARNING",
     "ERR_ADMIN_ONLY": "WARNING",
     "LB_EMPTY": "WARNING",
-    "GAME_LIST_EMPTY": "WARNING",
-    "GAME_REPORT_EMPTY": "WARNING",
-    "REPORT_EMPTY_HISTORY": "WARNING",
-    "STREAM_HISTORY_EMPTY": "WARNING",
-    "MEMBERSHIP_LOG_EMPTY": "WARNING",
     "ERR_COOLDOWN": "COOLDOWN",
-    "SUCCESS_SHARED": "SUCCESS",
-    "GAME_ADDED": "SUCCESS",
-    "DB_RESET_SUCCESS": "SUCCESS",
-    "SUCCESS_ELITES_FORCED": "SUCCESS",
-    "MODAL_ALT_SUCCESS": "SUCCESS",
     "CMD_CLEAR_DONE": "SUCCESS",
-    "GAME_REPORT_DONE": "SUCCESS",
-    "STREAM_HISTORY_DONE": "SUCCESS",
-    "MEMBERSHIP_LOG_DONE": "SUCCESS",
     "RR_ROLE_ADDED": "SUCCESS",
     "RR_ROLE_REMOVED": "SUCCESS",
-    "GAME_REMOVED": "TRASH",
-    "GAME_LIST_TITLE": "CONTROLLER",
     "LB_TITLE_WEEKLY": "CHART",
     "LB_TITLE_MONTHLY": "CHART",
     "LB_TITLE_ALLTIME": "CHART",
-    "LB_SHARED_BY": "CHART",
-    "PROFILE_SHARED_BY": "CHART",
     "SECTION_ACTIVITY": "CHART",
+    "SECTION_ACTIVITY_7D": "CHART",
     "SECTION_STATS": "STATS",
     "SECTION_COMMUNITY": "COMMUNITY",
     "SECTION_GAMES": "CONTROLLER",
@@ -67,24 +45,17 @@ _FEEDBACK_ICONS: dict[str, str] = {
     "PRESENCE_SASSY_2": "🤫",
     "PRESENCE_SASSY_3": "🤫",
     "SECTION_VETERAN": "VETERAN",
-    "ELITES_TITLE": "TROPHY",
     "ELITE_SPOTIFY": "SPOTIFY",
     "ELITE_GAMER_TOTAL": "GAMER",
     "ELITE_GAMER_VARIETY": "VARIETY",
     "ELITE_STREAMER": "STREAMER",
-    "ELITE_HALL_OF_FAME": "VETERAN",
-    "ELITE_HALL_OF_FAME_TITLE": "TROPHY",
     "ELITE_MEMELORD": "MEME",
+    "WEEKLY_YOUR_PROGRESS": "STATS",
     "MEDAL_1": "MEDAL_1",
     "MEDAL_2": "MEDAL_2",
     "MEDAL_3": "MEDAL_3",
-    "REPORT_GEN_STATUS": "ROCKET",
-    "REPORT_GEN_ROLE": "ROCKET",
-    "GAME_REPORT_GEN": "ROCKET",
-    "STREAM_HISTORY_GEN": "ROCKET",
-    "MEMBERSHIP_LOG_GEN": "ROCKET",
+    "EXPORT_TITLE": "📦",
     "STAT_SPOTIFY": "SPOTIFY",
-    "STAT_MEDIA": "CHART",
 }
 
 
@@ -114,7 +85,7 @@ def load_locales() -> None:
                 with open(os.path.join(locales_path, filename), "r", encoding="utf-8") as f:
                     loaded[lang_code] = json.load(f)
             except Exception as e:
-                log.error(f"Error loading locale {filename}: {e}")
+                log.error(f"Error loading locale {filename}: {e}", exc_info=True)
     _translations = loaded
 
 
@@ -142,8 +113,8 @@ def t(key: str, **kwargs) -> str:
     if kwargs and isinstance(text, str):
         try:
             text = text.format(**kwargs)
-        except (KeyError, ValueError, IndexError):
-            pass
+        except (KeyError, ValueError, IndexError) as e:
+            log.warning(f"Failed to format translation key '{key}' with {list(kwargs.keys())}: {e}")
 
     return text
 

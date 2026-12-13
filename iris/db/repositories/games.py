@@ -60,70 +60,31 @@ class GamesRepository(BaseRepository):
                     minutes = daily_game_stats.minutes + EXCLUDED.minutes
             """, user_id, guild_id, game_name, today, minutes)
 
-    async def get_game_stats_report(self, guild_id: int, timeframe: str = "alltime"):
+    async def get_game_stats_report(self, guild_id: int, timeframe: str = "alltime", limit: int | None = None):
+        limit_clause = f" LIMIT {int(limit)}" if limit is not None and limit > 0 else ""
         async with self.pool.acquire() as conn:
             if timeframe == "monthly":
                 cutoff = utc_today() - datetime.timedelta(days=30)
-                return await conn.fetch("""
+                return await conn.fetch(f"""
                     SELECT game_name as display_name, COUNT(DISTINCT user_id) as user_count, SUM(minutes) as total_minutes
                     FROM daily_game_stats WHERE guild_id = $1 AND date >= $2
-                    GROUP BY game_name ORDER BY total_minutes DESC
+                    GROUP BY game_name ORDER BY total_minutes DESC{limit_clause}
                 """, guild_id, cutoff)
-            return await conn.fetch("""
+            return await conn.fetch(f"""
                 SELECT role_name as display_name, COUNT(DISTINCT user_id) as user_count, SUM(total_minutes) as total_minutes
                 FROM game_activity WHERE guild_id = $1
-                GROUP BY role_name ORDER BY total_minutes DESC
+                GROUP BY role_name ORDER BY total_minutes DESC{limit_clause}
             """, guild_id)
 
-    async def get_game_top_players(self, guild_id: int, game_name: str):
+    async def get_all_game_players(self, guild_id: int):
+        """Return per-game player breakdowns ordered by game and playtime."""
         async with self.pool.acquire() as conn:
             return await conn.fetch("""
-                SELECT user_id, total_minutes, last_played
+                SELECT role_name, user_id, total_minutes, last_played
                 FROM game_activity
-                WHERE guild_id = $1 AND role_name = $2
-                ORDER BY total_minutes DESC
-            """, guild_id, game_name)
-
-    async def get_all_unique_games(self, guild_id: int) -> list[str]:
-        async with self.pool.acquire() as conn:
-            rows = await conn.fetch("""
-                SELECT DISTINCT role_name FROM game_activity
-                WHERE guild_id = $1 ORDER BY role_name ASC
+                WHERE guild_id = $1
+                ORDER BY role_name ASC, total_minutes DESC
             """, guild_id)
-            return [r["role_name"] for r in rows]
-
-    async def get_tracked_games(self, guild_id: int) -> dict[str, str]:
-        async with self.pool.acquire() as conn:
-            rows = await conn.fetch(
-                "SELECT game_substring, role_suffix FROM tracked_games WHERE guild_id = $1",
-                guild_id,
-            )
-            return {r["game_substring"]: r["role_suffix"] for r in rows}
-
-    async def add_tracked_game(self, guild_id: int, substring: str, suffix: str) -> None:
-        async with self.pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO tracked_games (guild_id, game_substring, role_suffix) VALUES ($1, $2, $3)
-                ON CONFLICT(guild_id, game_substring) DO UPDATE SET role_suffix = EXCLUDED.role_suffix
-            """, guild_id, substring, suffix)
-
-    async def add_tracked_games_batch(self, guild_id: int, games: dict[str, str]) -> None:
-        if not games:
-            return
-        records = [(guild_id, sub, suf) for sub, suf in games.items()]
-        async with self.pool.acquire() as conn:
-            await conn.executemany("""
-                INSERT INTO tracked_games (guild_id, game_substring, role_suffix) VALUES ($1, $2, $3)
-                ON CONFLICT(guild_id, game_substring) DO UPDATE SET role_suffix = EXCLUDED.role_suffix
-            """, records)
-
-    async def remove_tracked_game(self, guild_id: int, substring: str) -> None:
-        async with self.pool.acquire() as conn:
-            await conn.execute(
-                "DELETE FROM tracked_games WHERE guild_id = $1 AND game_substring = $2",
-                guild_id,
-                substring,
-            )
 
     async def update_game_activity(self, user_id: int, guild_id: int, role_name: str, bot_assigned: bool = False) -> None:
         now = to_naive_utc(utc_now())

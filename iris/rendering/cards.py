@@ -30,6 +30,24 @@ async def fetch_image(url: str, session: aiohttp.ClientSession | None = None) ->
     return None
 
 
+def _read_local_image(path_str: str) -> bytes | None:
+    """Load an image file relative to workspace root or assets directory."""
+    candidates = [path_str] if os.path.isabs(path_str) else [
+        os.path.join(Config.ROOT_DIR, path_str),
+        os.path.join(Config.ASSETS_DIR, path_str),
+    ]
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            try:
+                with open(candidate, "rb") as f:
+                    return f.read()
+            except OSError as e:
+                log.error(f"Failed to read local image {candidate}: {e}")
+                return None
+    log.warning(f"Local background image not found: {path_str}")
+    return None
+
+
 def hex_to_rgba(hex_color, default=(255, 255, 255, 255)):
     if not isinstance(hex_color, str):
         return default
@@ -42,6 +60,11 @@ def hex_to_rgba(hex_color, default=(255, 255, 255, 255)):
     except ValueError:
         pass
     return default
+
+
+def _is_hex_color(value: str) -> bool:
+    stripped = value.lstrip("#")
+    return len(stripped) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in stripped)
 
 
 def _create_rounded_mask(w: int, h: int, radius: int) -> Image.Image:
@@ -75,6 +98,51 @@ _SUB_FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
 )
+
+
+@lru_cache(maxsize=64)
+def _load_font(font_path: str | None, size: int):
+    if font_path:
+        try:
+            return ImageFont.truetype(font_path, size)
+        except Exception as e:
+            log.warning(f"Failed to load font {font_path} at size {size}: {e}")
+    return ImageFont.load_default()
+
+
+def _measure_text(draw: ImageDraw.ImageDraw, text: str, font, fallback_height: int) -> tuple[float, float]:
+    try:
+        bbox = draw.textbbox((0, 0), text, font=font)
+        return bbox[2] - bbox[0], bbox[3] - bbox[1]
+    except Exception:
+        return draw.textlength(text, font=font), fallback_height
+
+
+def _fit_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font_path: str | None,
+    start_size: int,
+    min_size: int,
+    max_width: int,
+) -> tuple[str, object, float, float]:
+    size = max(start_size, min_size)
+    font = _load_font(font_path, size)
+    tw, th = _measure_text(draw, text, font, size)
+
+    while size > min_size and tw > max_width:
+        size = max(min_size, size - 2)
+        font = _load_font(font_path, size)
+        tw, th = _measure_text(draw, text, font, size)
+
+    if tw > max_width and text:
+        trimmed = text
+        while trimmed and tw > max_width:
+            trimmed = trimmed[:-1]
+            tw, th = _measure_text(draw, f"{trimmed}...", font, size)
+        text = f"{trimmed}..."
+
+    return text, font, tw, th
 
 
 def _render_welcome_card_sync(
@@ -144,7 +212,8 @@ def _render_welcome_card_sync(
     if avatar_bytes:
         try:
             avatar = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA")
-        except Exception:
+        except Exception as e:
+            log.warning(f"Failed to decode avatar image bytes, falling back to placeholder: {e}")
             avatar = Image.new("RGBA", (150, 150), (100, 100, 100, 255))
     else:
         avatar = Image.new("RGBA", (150, 150), (100, 100, 100, 255))
@@ -163,58 +232,15 @@ def _render_welcome_card_sync(
     main_font_path = _find_font_path(_MAIN_FONT_CANDIDATES)
     sub_font_path = _find_font_path(_SUB_FONT_CANDIDATES)
 
-    max_allowed_width = inner_width - 40
-    current_font_size = font_size_main
-    font_main = ImageFont.load_default()
-    tw, th = 0, 0
+    max_allowed_width = max(100, inner_width - 40)
     measure_draw = ImageDraw.Draw(canvas)
 
-    while current_font_size >= 22:
-        if main_font_path:
-            try:
-                font_main = ImageFont.truetype(main_font_path, current_font_size)
-            except Exception:
-                font_main = ImageFont.load_default()
-        else:
-            font_main = ImageFont.load_default()
-
-        try:
-            bbox = measure_draw.textbbox((0, 0), main_text, font=font_main)
-            tw = bbox[2] - bbox[0]
-            th = bbox[3] - bbox[1]
-        except Exception:
-            tw = measure_draw.textlength(main_text, font=font_main)
-            th = current_font_size
-
-        if tw <= max_allowed_width:
-            break
-        current_font_size -= 1
-
-    if tw > max_allowed_width:
-        while len(main_text) > 0 and tw > max_allowed_width:
-            main_text = main_text[:-1]
-            display_text = main_text + "..."
-            try:
-                bbox = measure_draw.textbbox((0, 0), display_text, font=font_main)
-                tw = bbox[2] - bbox[0]
-            except Exception:
-                tw = measure_draw.textlength(display_text, font=font_main)
-        main_text += "..."
-
-    font_sub = ImageFont.load_default()
-    if sub_font_path:
-        try:
-            font_sub = ImageFont.truetype(sub_font_path, font_size_sub)
-        except Exception:
-            pass
-
-    try:
-        bbox2 = measure_draw.textbbox((0, 0), sub_text, font=font_sub)
-        stw = bbox2[2] - bbox2[0]
-        sth = bbox2[3] - bbox2[1]
-    except Exception:
-        stw = measure_draw.textlength(sub_text, font=font_sub)
-        sth = font_size_sub
+    main_text, font_main, tw, th = _fit_text(
+        measure_draw, main_text, main_font_path, font_size_main, 22, max_allowed_width
+    )
+    sub_text, font_sub, stw, sth = _fit_text(
+        measure_draw, sub_text, sub_font_path, font_size_sub, 16, max_allowed_width
+    )
 
     space1 = style_config.get("text_margin_top", 10)
     space2 = style_config.get("text_spacing", 10)
@@ -251,13 +277,14 @@ async def get_welcome_card(
     solid_color_rgba = None
 
     if bg_urls:
-        bg_choice = random.choice(bg_urls)
-        if bg_choice.startswith("#") or (len(bg_choice) in (6, 8) and not bg_choice.startswith("http")):
-            if not bg_choice.startswith("#"):
-                bg_choice = "#" + bg_choice
-            solid_color_rgba = hex_to_rgba(bg_choice, (40, 40, 40, 255))
-        else:
+        bg_choice = str(random.choice(bg_urls)).strip()
+        if _is_hex_color(bg_choice):
+            color_str = bg_choice if bg_choice.startswith("#") else f"#{bg_choice}"
+            solid_color_rgba = hex_to_rgba(color_str, (40, 40, 40, 255))
+        elif bg_choice.startswith(("http://", "https://")):
             bg_bytes = await fetch_image(bg_choice, session=session)
+        else:
+            bg_bytes = await asyncio.to_thread(_read_local_image, bg_choice)
 
     avatar_bytes = await fetch_image(avatar_url, session=session) if avatar_url else None
 
@@ -270,4 +297,3 @@ async def get_welcome_card(
         sub_text,
         style_config,
     )
-

@@ -1,0 +1,63 @@
+{
+    "notification_defaults": {
+        "enabled": true,
+        "mode": "image",
+        "card_main_color": "#ffffff",
+        "card_sub_color": "#c8c8c8",
+        "card_bg_color": "#17181E",
+        "avatar_ring_color": "#ffffff",
+        "card_width": 1100,
+        "card_height": 500,
+        "card_padding_x": 55,
+        "card_padding_y": 25,
+        "avatar_size": 256,
+        "font_size_main": 40,
+        "font_size_sub": 30,
+        "text_margin_top": 10,
+        "text_spacing": 30,
+        "overlay_color": "#000000",
+        "overlay_opacity": 120,
+        "thumbnail": "{user.avatar}"
+    },
+    "welcome": {
+        "channel_id": 1443262674166222959,
+        "greeting": "Hello {user.mention}, üdv a {guild.name} szerveren!",
+        "card_main_text": "{user.name} csatlakozott a szerverhez!",
+        "card_sub_text": "Ő a {member_count}. tag",
+        "title": "Üdvözlünk a szerveren!",
+        "description": "{user.mention} éppen most csatlakozott. Érezd jól magad nálunk!",
+        "footer_text": "{guild.name} • {member_count} tag",
+        "images": [
+            "0c0d10"
+        ],
+        "color": "0x3498DB"
+    },
+    "leave": {
+        "channel_id": 1443262674166222959,
+        "greeting": "{user.name} elhagyott minket... 😢",
+        "card_main_text": "{user.name} kilépett",
+        "card_sub_text": "Már csak {member_count} tag maradt",
+        "title": "Búcsúzunk...",
+        "description": "{user.name} elhagyta a szervert. Hiányozni fogsz!",
+        "footer_text": "{guild.name} • {member_count} tag maradt",
+        "images": [
+            "0c0d10"
+        ],
+        "color": "0xED4245"
+    },
+    "boost": {
+        "channel_id": 1442726320655302686,
+        "greeting": "{user.mention} rálőtt egy boostot a szerverre! 🚀",
+        "card_main_text": "{user.name} boostolta a szervert!",
+        "card_sub_text": "Ez a {boost_count}. boost a szerveren",
+        "title": "Új szerver boost! 💎",
+        "description": "{user.mention} éppen most boostolta a szervert! Köszönjük szépen a támogatást!",
+        "footer_text": "Aktuális boostok: {boost_count} (Szint: {boost_tier})",
+        "card_sub_color": "#f47fff",
+        "avatar_ring_color": "#f47fff",
+        "images": [
+            "assets/images/boost_bg.png"
+        ],
+        "color": "0xF47FFF"
+    }
+}

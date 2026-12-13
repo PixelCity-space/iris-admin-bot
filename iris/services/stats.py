@@ -1,8 +1,10 @@
+import asyncio
 from dataclasses import dataclass
 import datetime
 
 from iris.config import Config
 from iris.services.activity import ActivityProcessor, VoiceSession
+from iris.services.inactivity import InactivityService
 from iris.utils import ensure_utc, utc_now
 
 
@@ -38,14 +40,11 @@ class StatsEngine:
 
     def _resolve_voice_tier(self, guild, main_id: int) -> tuple[float, bool]:
         session_key = (guild.id, main_id)
-        if self.bot and session_key in self.bot.active_voice_sessions:
-            sess = self.bot.active_voice_sessions[session_key]
+        if self.bot and session_key in self.bot.voice_tracker.active_sessions:
+            sess = self.bot.voice_tracker.active_sessions[session_key]
             return sess.multiplier, bool(sess.is_streaming)
 
-        linked_accounts = [
-            m for m in guild.members
-            if Config.get_main_id(m.id) == main_id and not m.bot
-        ]
+        linked_accounts = InactivityService.get_linked_accounts(guild, main_id)
         tier, is_streaming, _ = ActivityProcessor.get_best_tier(linked_accounts)
         return tier, bool(is_streaming)
 
@@ -127,48 +126,87 @@ class StatsEngine:
                     last_active=real_last_active,
                 )
             else:
-                rank = await self.db.activity.get_user_rank(
-                    user_id, guild.id, days, excluded_user_ids=excluded_ids or None
-                )
-
-                if days:
-                    u_stats = await self.db.activity.get_user_stats_for_period(user_id, guild.id, days)
-                elif u_raw:
-                    u_stats = {
-                        "messages": u_raw["message_count"],
-                        "reactions": u_raw["reaction_count"],
-                        "voice": u_raw["voice_minutes"],
-                        "points": u_raw["points_total"],
-                        "stream": u_raw["stream_minutes"],
-                        "media": u_raw["media_count"],
-                        "spotify": real_spotify,
-                    }
-                else:
-                    u_stats = {
-                        "messages": 0, "reactions": 0, "voice": 0.0,
-                        "points": 0.0, "stream": 0.0, "media": 0, "spotify": 0.0,
-                    }
-
-                live_points = 0.0
-                sess = live_voice_sessions.get((guild.id, user_id)) if live_voice_sessions else None
-                if sess:
-                    curr_mins = max(0.0, (now_utc - ensure_utc(sess.started_at)).total_seconds() / 60)
-                    live_points = curr_mins * sess.multiplier
-                    u_stats["voice"] += curr_mins
-                    if sess.is_streaming:
-                        u_stats["stream"] += curr_mins
-
-                user_profile = UserProfileStats(
-                    user=user,
-                    points=u_stats["points"] + live_points,
-                    rank=rank,
-                    message_count=u_stats["messages"],
-                    reaction_count=u_stats["reactions"],
-                    media_count=u_stats.get("media", 0),
-                    voice_minutes=u_stats["voice"],
-                    stream_minutes=u_stats["stream"],
-                    spotify_minutes=real_spotify if days is None else (u_stats.get("spotify", 0.0) or 0.0),
-                    last_active=real_last_active,
+                user_profile = await self._build_non_top_profile(
+                    guild, user, user_id, days, excluded_ids, u_raw, live_voice_sessions, now_utc
                 )
 
         return top_entries, user_profile
+
+    async def _build_non_top_profile(
+        self,
+        guild,
+        user,
+        user_id: int,
+        days: int | None,
+        excluded_ids: list[int],
+        u_raw: dict | None,
+        live_voice_sessions: dict[tuple[int, int], VoiceSession] | None,
+        now_utc: datetime.datetime,
+    ) -> UserProfileStats:
+        real_last_active = (u_raw.get("last_active") if u_raw else None) or now_utc
+        real_spotify = (u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0
+
+        if days:
+            rank, u_stats = await asyncio.gather(
+                self.db.activity.get_user_rank(user_id, guild.id, days, excluded_user_ids=excluded_ids or None),
+                self.db.activity.get_user_stats_for_period(user_id, guild.id, days),
+            )
+        else:
+            rank = await self.db.activity.get_user_rank(
+                user_id, guild.id, None, excluded_user_ids=excluded_ids or None
+            )
+            if u_raw:
+                u_stats = {
+                    "messages": u_raw["message_count"],
+                    "reactions": u_raw["reaction_count"],
+                    "voice": u_raw["voice_minutes"],
+                    "points": u_raw["points_total"],
+                    "stream": u_raw["stream_minutes"],
+                    "media": u_raw["media_count"],
+                    "spotify": real_spotify,
+                }
+            else:
+                u_stats = {
+                    "messages": 0, "reactions": 0, "voice": 0.0,
+                    "points": 0.0, "stream": 0.0, "media": 0, "spotify": 0.0,
+                }
+
+        live_points = 0.0
+        sess = live_voice_sessions.get((guild.id, user_id)) if live_voice_sessions else None
+        if sess:
+            curr_mins = max(0.0, (now_utc - ensure_utc(sess.started_at)).total_seconds() / 60)
+            live_points = curr_mins * sess.multiplier
+            u_stats["voice"] += curr_mins
+            if sess.is_streaming:
+                u_stats["stream"] += curr_mins
+
+        return UserProfileStats(
+            user=user,
+            points=u_stats["points"] + live_points,
+            rank=rank,
+            message_count=u_stats["messages"],
+            reaction_count=u_stats["reactions"],
+            media_count=u_stats.get("media", 0),
+            voice_minutes=u_stats["voice"],
+            stream_minutes=u_stats["stream"],
+            spotify_minutes=real_spotify if days is None else (u_stats.get("spotify", 0.0) or 0.0),
+            last_active=real_last_active,
+        )
+
+    async def get_user_profile(
+        self,
+        guild,
+        user,
+        timeframe: str = "alltime",
+        live_voice_sessions: dict[tuple[int, int], VoiceSession] | None = None,
+    ) -> UserProfileStats:
+        """Fetch only the caller's profile and rank without scanning the Top 10 leaderboard."""
+        days = {"weekly": 7, "monthly": Config.SOCIAL_STATS_DAYS, "alltime": None}.get(timeframe.lower(), None)
+        excluded_ids = list(Config.USER_MAPPING.keys())
+        user_id = Config.get_main_id(user.id)
+        now_utc = utc_now()
+
+        u_raw = await self.db.activity.get_user_data(user_id, guild.id)
+        return await self._build_non_top_profile(
+            guild, user, user_id, days, excluded_ids, u_raw, live_voice_sessions, now_utc
+        )

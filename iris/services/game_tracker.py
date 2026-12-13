@@ -1,6 +1,7 @@
 import discord
 
 from iris.config import Config, log
+from iris.services.inactivity import InactivityService
 from iris.utils import ensure_utc, utc_now
 
 
@@ -8,24 +9,13 @@ class GameTracker:
     def __init__(self, db, bot):
         self.db = db
         self.bot = bot
-        self.franchises: dict[int, dict[str, str]] = {}
         self.active_sessions: dict[tuple[int, int, str], object] = {}
         self.active_players: dict[tuple[int, int, str], set[int]] = {}
 
     async def load_franchises(self) -> None:
-        self.franchises = {}
-        for guild in self.bot.guilds:
-            db_games = await self.db.games.get_tracked_games(guild.id)
-            if not db_games:
-                defaults = Config.DEFAULT_GAMES
-                await self.db.games.add_tracked_games_batch(guild.id, defaults)
-                self.franchises[guild.id] = dict(defaults)
-            else:
-                self.franchises[guild.id] = db_games
-
         self.active_sessions = await self.db.games.get_active_game_sessions()
         log.info(
-            f"Loaded tracked games for {len(self.franchises)} guilds and "
+            f"Loaded {len(Config.DEFAULT_GAMES)} configured game rules and "
             f"{len(self.active_sessions)} active game sessions."
         )
 
@@ -34,19 +24,24 @@ class GameTracker:
         if not member.guild:
             return games
 
-        guild_franchises = self.franchises.get(member.guild.id, {})
         for activity in member.activities:
             if activity.type == discord.ActivityType.playing and activity.name:
                 name = activity.name
-                for franchise_key, role_suffix in guild_franchises.items():
+                for franchise_key, role_suffix in Config.DEFAULT_GAMES.items():
                     if franchise_key.lower() in name.lower():
                         name = f"{Config.GAME_ROLE_PREFIX}{role_suffix}"
                         break
                 games.add(name)
         return games
 
+    @staticmethod
+    def _is_role_eligible_game(game: str) -> bool:
+        if Config.GAME_ROLE_PREFIX and game.startswith(Config.GAME_ROLE_PREFIX):
+            return True
+        return game in {f"{Config.GAME_ROLE_PREFIX}{suf}" for suf in Config.DEFAULT_GAMES.values()}
+
     async def _assign_game_role(self, member: discord.Member, main_id: int, game: str, members: list[discord.Member]) -> bool:
-        if not game.startswith(Config.GAME_ROLE_PREFIX):
+        if not self._is_role_eligible_game(game):
             return False
         role = discord.utils.get(member.guild.roles, name=game)
         if not role:
@@ -59,7 +54,9 @@ class GameTracker:
                     log.info(f"Assigned {game} to {target.name}")
                     await self.db.activity.log_role(main_id, member.guild.id, game, action="ADDED")
                 except discord.Forbidden:
-                    pass
+                    log.warning(
+                        f"Forbidden: Could not assign game role '{game}' to {target.display_name} ({target.id}) in {member.guild.name}."
+                    )
         return True
 
     async def _stop_session(self, main_id: int, guild_id: int, game_name: str, is_spotify: bool = False) -> None:
@@ -153,10 +150,7 @@ class GameTracker:
                     self.active_sessions[key] = now
                     await self.db.games.start_game_session(main_id, after.guild.id, game, now)
 
-                linked_members = [
-                    m for m in after.guild.members
-                    if Config.get_main_id(m.id) == main_id and not m.bot
-                ]
+                linked_members = InactivityService.get_linked_accounts(after.guild, main_id, after)
                 bot_assigned = await self._assign_game_role(after, main_id, game, linked_members)
                 await self.db.games.update_game_activity(main_id, after.guild.id, game, bot_assigned=bot_assigned)
 
@@ -188,4 +182,6 @@ class GameTracker:
                         await self.db.games.remove_game_activity(uid, guild.id, role_name)
                         await self.db.activity.log_role(uid, guild.id, role_name, action="REMOVED")
                     except discord.Forbidden:
-                        pass
+                        log.warning(
+                            f"Forbidden: Could not remove inactive game role '{role_name}' from {member.display_name} ({member.id}) in {guild.name}."
+                        )

@@ -36,6 +36,15 @@ class ReactionRolesCog(commands.Cog):
 
     async def cog_load(self):
         self._init_task = asyncio.create_task(self.init_reaction_roles())
+        self._init_task.add_done_callback(self._log_init_task_error)
+
+    @staticmethod
+    def _log_init_task_error(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.error(f"Unhandled error in init_reaction_roles task: {exc}", exc_info=exc)
 
     def cog_unload(self):
         if self._init_task and not self._init_task.done():
@@ -69,7 +78,7 @@ class ReactionRolesCog(commands.Cog):
                 await interaction.response.send_message(Messages.RR_ROLE_ADDED.format(role=role.name), ephemeral=True)
                 log.info(f"ReactionRoleButton: Added {role.name} to {interaction.user.display_name}")
         except Exception as e:
-            log.error(f"Error handling reaction role button: {e}")
+            log.error(f"Error handling reaction role button '{custom_id}': {e}", exc_info=True)
             if not interaction.response.is_done():
                 await interaction.response.send_message(Messages.RR_ERROR_GENERIC, ephemeral=True)
 
@@ -123,7 +132,7 @@ class ReactionRolesCog(commands.Cog):
                 mappings = self._resolve_mappings(guild, config_data.get("mappings", []))
                 bot_name = guild.me.display_name if guild.me else self.bot.user.name
 
-                db_record = await self.db.elites.get_reaction_role_message(guild.id, identifier)
+                db_record = await self.db.reaction_roles.get_reaction_role_message(guild.id, identifier)
                 message = None
                 if db_record:
                     saved_channel_id, saved_message_id = db_record
@@ -138,8 +147,8 @@ class ReactionRolesCog(commands.Cog):
                     view = LayoutView()
                     container = Container(accent_color=discord.Color(parse_color(config_data.get("color", "0x5865F2"), 0x5865F2)))
 
-                    title = (config_data.get("title", "Szerepkörök") or "").replace("{bot_name}", bot_name)
-                    desc = (config_data.get("description", "Válaszd ki a szerepeidet!") or "").replace("{bot_name}", bot_name)
+                    title = (config_data.get("title") or Messages.RR_DEFAULT_TITLE).replace("{bot_name}", bot_name)
+                    desc = (config_data.get("description") or Messages.RR_DEFAULT_DESC).replace("{bot_name}", bot_name)
                     content_text = f"## {title}\n{desc}"
 
                     thumbnail_url = config_data.get("thumbnail")
@@ -195,7 +204,7 @@ class ReactionRolesCog(commands.Cog):
                     view.add_item(container)
 
                     message = await channel.send(view=view)
-                    await self.db.elites.save_reaction_role_message(guild.id, identifier, channel.id, message.id)
+                    await self.db.reaction_roles.save_reaction_role_message(guild.id, identifier, channel.id, message.id)
 
                     if mode == "reactions":
                         for mapping in mappings:
@@ -264,7 +273,7 @@ class ReactionRolesCog(commands.Cog):
         except discord.Forbidden:
             log.warning(f"Forbidden: Could not manage role {role.name} for {member.display_name}. Check bot position hierarchy.")
         except Exception as e:
-            log.error(f"Error managing reaction role: {e}")
+            log.error(f"Error managing reaction role '{role.name}' for {member.display_name}: {e}", exc_info=True)
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload):

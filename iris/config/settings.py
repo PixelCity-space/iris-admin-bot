@@ -1,7 +1,8 @@
-"""Centralized configuration loader for environment variables and config/config.json."""
+"""Centralized configuration loader for environment variables and domain JSON configs."""
 
 import json
 import os
+
 from dotenv import load_dotenv
 
 from iris.config.logging import log
@@ -19,7 +20,6 @@ class Config:
     PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ROOT_DIR = os.path.dirname(PACKAGE_DIR)
     CONFIG_DIR = os.path.join(ROOT_DIR, "config")
-    CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
     LOCALES_DIR = os.path.join(CONFIG_DIR, "locales")
     ASSETS_DIR = os.path.join(ROOT_DIR, "assets")
     FONTS_DIR = os.path.join(ASSETS_DIR, "fonts")
@@ -28,39 +28,77 @@ class Config:
     TOKEN = os.getenv("DISCORD_TOKEN")
     DATABASE_URL = os.getenv("DATABASE_URL")
 
-    _data: dict = {}
+    @classmethod
+    def _config_path(cls, filename: str) -> str:
+        return os.path.join(cls.CONFIG_DIR, filename)
 
     @classmethod
-    def _read_config_file(cls) -> dict:
-        with open(cls.CONFIG_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
+    def _read_json(cls, filename: str, default):
+        path = cls._config_path(filename)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            log.error(f"Error loading {path}: {e}", exc_info=True)
+            return default
 
     @classmethod
-    def _write_config_file(cls, data: dict) -> None:
-        with open(cls.CONFIG_PATH, "w", encoding="utf-8") as f:
+    def _write_json(cls, filename: str, data) -> None:
+        path = cls._config_path(filename)
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4, ensure_ascii=False)
+            f.write("\n")
 
     @classmethod
-    def _apply_config(cls, data: dict) -> None:
-        cls._data = data
+    def _load_all(cls) -> None:
+        bot_data = cls._read_json("bot.json", {})
+        activity_data = cls._read_json("activity.json", {})
+        elites_data = cls._read_json("elites.json", {})
+        notif_data = cls._read_json("notifications.json", {})
+        reaction_roles_data = cls._read_json("reaction_roles.json", [])
+        logging_data = cls._read_json("logging.json", {})
+        emojis_data = cls._read_json("emojis.json", {})
 
-        roles = data.get("roles", {})
+        bot_cfg = bot_data if isinstance(bot_data, dict) else {}
+
+        roles = bot_cfg.get("roles", {})
         cls.STAGE_1_ROLE_ID = roles.get("stage_1_id", 0)
         cls.STAGE_2_ROLE_ID = roles.get("stage_2_id", 0)
         cls.BASIC_MEMBER_ROLE_ID = roles.get("basic_member_role_id", 0)
         cls.BASIC_MEMBER_EXCLUDED_ROLES = roles.get("basic_member_excluded_roles", [])
         cls.ELITE_EXCLUDE_ROLE_ID = roles.get("elite_exclude_role_id", 0)
 
-        cls.ELITE_ROLES = data.get("elite_roles", {})
-
-        channels = data.get("channels", {})
+        channels = bot_cfg.get("channels", {})
         cls.GUILD_ID = channels.get("guild_id", 0)
         cls.ADMIN_CHANNEL_ID = channels.get("admin_id", 0)
-        cls.STATS_CHANNEL_ID = channels.get("stats_id", 0)
         cls.AFK_CHANNEL_ID = channels.get("afk_id", 0)
         cls.EXCLUDED_CHANNELS = channels.get("excluded", [])
 
-        thresholds = data.get("thresholds", {})
+        ui = bot_cfg.get("ui", {})
+        cls.PREFIX = ui.get("prefix", "!")
+        cls.SUFFIX = ui.get("suffix", "")
+        cls.LEADERBOARD_LIMIT = ui.get("leaderboard_limit", 10)
+        cls.REPORT_LOG_LIMIT = ui.get("report_log_limit", 300)
+        cls.DEFAULT_GAMES = ui.get("default_games", {})
+        cls.LANGUAGE = ui.get("language", "hu")
+        cls.GAME_ROLE_PREFIX = ui.get("game_role_prefix", "Player: ")
+        cls.PRESENCE_ROTATION_MINUTES = ui.get("presence_rotation_minutes", 5)
+        cls.PRESENCE_ROTATION = ui.get("presence_rotation", ["stats", "sassy"])
+        cls.COLOR_PRIMARY = parse_color(ui.get("color_primary"), 0x3498DB)
+        cls.COLOR_SUCCESS = parse_color(ui.get("color_success"), 0x2ECC71)
+        cls.COLOR_WARNING = parse_color(ui.get("color_warning"), 0xFEE75C)
+        cls.COLOR_DANGER = parse_color(ui.get("color_danger"), 0xED4245)
+        cls.COLOR_ACCENT = parse_color(ui.get("color_accent"), 0xEB459E)
+        cls.DEFAULT_STREAM_NAME = ui.get("default_stream_name", "Screen")
+
+        media = bot_cfg.get("media", {})
+        cls.MEDIA_PATTERNS = media.get("patterns", list(_DEFAULT_MEDIA_PATTERNS))
+
+        user_mapping = bot_cfg.get("user_mapping", {})
+        cls.USER_MAPPING = {int(k): int(v) for k, v in user_mapping.items()}
+        cls._rebuild_main_to_alts()
+
+        thresholds = activity_data.get("thresholds", {})
         cls.STAGE_1_DAYS = thresholds.get("stage_1_days", 14)
         cls.STAGE_2_GRACE_DAYS = thresholds.get("stage_2_grace_days", 7)
         cls.INACTIVE_GAME_DAYS = thresholds.get("inactive_game_days", 30)
@@ -70,7 +108,7 @@ class Config:
         cls.VARIETY_MIN_MINUTES = thresholds.get("variety_min_minutes", 30)
         cls.BASIC_MEMBER_THRESHOLD_MINS = thresholds.get("basic_member_time_threshold_minutes", 15)
 
-        scoring = data.get("scoring", {})
+        scoring = activity_data.get("scoring", {})
         cls.POINTS_MESSAGE_BASE = scoring.get("points_message_base", 1)
         cls.POINTS_MESSAGE_SCALE = scoring.get("points_message_scale", 10)
         cls.POINTS_MESSAGE_MAX = scoring.get("points_message_max", 100)
@@ -80,57 +118,41 @@ class Config:
         cls.POINTS_VIDEO_BONUS = scoring.get("points_voice_video_bonus", 1)
         cls.POINTS_MEDIA_BONUS = scoring.get("points_media_bonus", 5)
 
-        ui = data.get("ui", {})
-        cls.PREFIX = ui.get("prefix", "!")
-        cls.SUFFIX = ui.get("suffix", "")
-        cls.LEADERBOARD_LIMIT = ui.get("leaderboard_limit", 10)
-        cls.REPORT_LOG_LIMIT = ui.get("report_log_limit", 300)
-        cls.DEFAULT_GAMES = ui.get("default_games", {})
-        cls.LANGUAGE = ui.get("language", "hu")
-        cls.GAME_ROLE_PREFIX = ui.get("game_role_prefix", "Player: ")
-        cls.PRESENCE_ROTATION_MINUTES = ui.get("presence_rotation_minutes", 5)
-        cls.PRESENCE_ROTATION = ui.get("presence_rotation", ["stats", "sassy", "help"])
+        cls.ELITE_ROLES = elites_data if isinstance(elites_data, dict) else {}
 
-        cls.EMOJIS = data.get("emojis", {})
-        cls.REACTION_ROLES = data.get("reaction_roles", [])
-        notif_defaults = data.get("notification_defaults", {})
-        cls.WELCOME = {**notif_defaults, **data.get("welcome", {})}
-        cls.LEAVE = {**notif_defaults, **data.get("leave", {})}
-        cls.BOOST = {**notif_defaults, **data.get("boost", {})}
-        cls.LOGGING = data.get("logging", {})
+        notif_defaults = notif_data.get("notification_defaults", {})
+        cls.WELCOME = {**notif_defaults, **notif_data.get("welcome", {})}
+        cls.LEAVE = {**notif_defaults, **notif_data.get("leave", {})}
+        cls.BOOST = {**notif_defaults, **notif_data.get("boost", {})}
 
-        cls.COLOR_PRIMARY = parse_color(ui.get("color_primary"), 0x3498DB)
-        cls.COLOR_SUCCESS = parse_color(ui.get("color_success"), 0x2ECC71)
-        cls.COLOR_WARNING = parse_color(ui.get("color_warning"), 0xFEE75C)
-        cls.COLOR_DANGER = parse_color(ui.get("color_danger"), 0xED4245)
-        cls.COLOR_ACCENT = parse_color(ui.get("color_accent"), 0xEB459E)
-        cls.DEFAULT_STREAM_NAME = ui.get("default_stream_name", "Screen")
-
-        media = data.get("media", {})
-        cls.MEDIA_PATTERNS = media.get("patterns", list(_DEFAULT_MEDIA_PATTERNS))
-
-        user_mapping = data.get("user_mapping", {})
-        cls.USER_MAPPING = {int(k): int(v) for k, v in user_mapping.items()}
+        cls.REACTION_ROLES = reaction_roles_data if isinstance(reaction_roles_data, list) else []
+        cls.LOGGING = logging_data if isinstance(logging_data, dict) else {}
+        cls.EMOJIS = emojis_data if isinstance(emojis_data, dict) else {}
 
     @classmethod
     def initialize(cls) -> None:
-        try:
-            data = cls._read_config_file()
-        except Exception as e:
-            log.error(f"Error loading {cls.CONFIG_PATH}: {e}")
-            data = {}
-        cls._apply_config(data)
+        cls._load_all()
 
     @classmethod
     def reload(cls) -> bool:
-        """Reload all settings from config/config.json."""
+        """Reload all domain settings from config/*.json."""
         try:
-            data = cls._read_config_file()
-            cls._apply_config(data)
+            cls._load_all()
             return True
         except Exception as e:
-            log.error(f"Error reloading {cls.CONFIG_PATH}: {e}")
+            log.error(f"Error reloading configs: {e}")
             return False
+
+    @classmethod
+    def _rebuild_main_to_alts(cls) -> None:
+        grouped: dict[int, list[int]] = {}
+        for alt_id, main_id in cls.USER_MAPPING.items():
+            if alt_id != main_id:
+                grouped.setdefault(main_id, []).append(alt_id)
+        cls.MAIN_TO_ALTS: dict[int, tuple[int, ...]] = {
+            mid: tuple(alts) for mid, alts in grouped.items()
+        }
+        cls._main_to_alts_src: dict[int, int] = dict(cls.USER_MAPPING)
 
     @classmethod
     def get_main_id(cls, user_id: int) -> int:
@@ -138,33 +160,29 @@ class Config:
         return cls.USER_MAPPING.get(user_id, user_id)
 
     @classmethod
-    def update_user_mapping(cls, alt_id: int, main_id: int) -> bool:
-        """Add or update an alt-to-main account mapping and persist it to config.json."""
-        cls.USER_MAPPING[alt_id] = main_id
-        cls._data.setdefault("user_mapping", {})[str(alt_id)] = main_id
-        try:
-            cls._write_config_file(cls._data)
-            return True
-        except Exception as e:
-            log.error(f"Error saving {cls.CONFIG_PATH}: {e}")
-            return False
+    def get_linked_user_ids(cls, user_id: int) -> tuple[int, ...]:
+        """Return (main_id, *alt_ids) in O(1) using the pre-indexed reverse map."""
+        if getattr(cls, "_main_to_alts_src", None) != cls.USER_MAPPING:
+            cls._rebuild_main_to_alts()
+        main_id = cls.get_main_id(user_id)
+        alts = cls.MAIN_TO_ALTS.get(main_id, ())
+        return (main_id, *alts)
 
     @classmethod
     def update_elite_role_ids(cls, updates: dict[str, int]) -> bool:
-        """Persist newly created elite role IDs into config.json and refresh memory."""
+        """Persist newly created elite role IDs into elites.json and refresh memory."""
         if not updates:
             return True
         try:
-            data = cls._read_config_file()
-            elite_roles = data.setdefault("elite_roles", {})
+            elites = cls._read_json("elites.json", {})
             for key, role_id in updates.items():
-                if key in elite_roles and isinstance(elite_roles[key], dict):
-                    elite_roles[key]["role_id"] = role_id
-            cls._write_config_file(data)
-            cls._apply_config(data)
+                if key in elites and isinstance(elites[key], dict):
+                    elites[key]["role_id"] = role_id
+            cls._write_json("elites.json", elites)
+            cls.ELITE_ROLES = elites
             return True
         except Exception as e:
-            log.error(f"Error updating elite role IDs in {cls.CONFIG_PATH}: {e}")
+            log.error(f"Error updating elite role IDs in elites.json: {e}")
             return False
 
     @classmethod
@@ -172,9 +190,8 @@ class Config:
         if not cls.TOKEN:
             return "DISCORD_TOKEN is missing from .env"
         if cls.STAGE_1_ROLE_ID == 0 or cls.STAGE_2_ROLE_ID == 0:
-            return "Role IDs are not set in config/config.json"
+            return "Role IDs are not set in config/bot.json"
         return None
 
 
 Config.initialize()
-

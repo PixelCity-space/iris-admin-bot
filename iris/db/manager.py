@@ -9,6 +9,7 @@ from iris.db.repositories import (
     ArchiveRepository,
     ElitesRepository,
     GamesRepository,
+    ReactionRolesRepository,
     VoiceRepository,
 )
 from iris.db.schema import ensure_schema
@@ -27,6 +28,7 @@ class DBManager:
         self.elites = ElitesRepository(self._get_pool)
         self.analytics = AnalyticsRepository(self._get_pool)
         self.archive = ArchiveRepository(self._get_pool)
+        self.reaction_roles = ReactionRolesRepository(self._get_pool)
 
     def _get_pool(self):
         return self.pool
@@ -34,7 +36,12 @@ class DBManager:
     async def initialize(self) -> None:
         """Initialize the asyncpg connection pool and ensure schema exists."""
         if not self.pool:
-            self.pool = await asyncpg.create_pool(self.database_url)
+            self.pool = await asyncpg.create_pool(
+                self.database_url,
+                min_size=2,
+                max_size=8,
+                command_timeout=30,
+            )
             async with self.pool.acquire() as conn:
                 await ensure_schema(conn)
 

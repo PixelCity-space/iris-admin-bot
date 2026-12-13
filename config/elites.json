@@ -1,0 +1,27 @@
+{
+    "spotify": {
+        "role_id": 0,
+        "name": "SpotiViber",
+        "color": "0x1DB954"
+    },
+    "godgamer": {
+        "role_id": 0,
+        "name": "GodGamer",
+        "color": "0xFFD700"
+    },
+    "streamer": {
+        "role_id": 0,
+        "name": "Sharing is Caring",
+        "color": "0x9146FF"
+    },
+    "media": {
+        "role_id": 0,
+        "name": "MemeLord",
+        "color": "0x9B59B6"
+    },
+    "hall_of_fame": {
+        "role_id": 0,
+        "name": "GOAT",
+        "color": "0xB9F2FF"
+    }
+}

@@ -1,0 +1,73 @@
+{
+    "channels": {
+        "guild_id": 1083433370815582240,
+        "admin_id": 1486516075905417216,
+        "afk_id": 1275929869703970876,
+        "excluded": [
+            1482994023298760894,
+            1483493747365908511,
+            1486516075905417216,
+            1486515344674787399,
+            1492729351882543124
+        ]
+    },
+    "roles": {
+        "stage_1_id": 1485292108410781768,
+        "stage_2_id": 1485292507477836000,
+        "basic_member_role_id": 1275930800679948399,
+        "elite_exclude_role_id": 1485292108410781768,
+        "basic_member_excluded_roles": [
+            1276092006996643943,
+            1350866433252261979,
+            1283594037802176546,
+            1202557635266613288
+        ]
+    },
+    "ui": {
+        "prefix": "!",
+        "suffix": "_iris",
+        "leaderboard_limit": 10,
+        "report_log_limit": 300,
+        "default_games": {
+            "Dota": "Dota2",
+            "World of Warcraft": "WoW",
+            "Stellaris": "Stellaris",
+            "The Bazaar": "The Bazaar",
+            "Where Winds Meet": "Where Winds Meet"
+        },
+        "color_primary": "0x3498db",
+        "color_success": "0x2ecc71",
+        "color_warning": "0xFEE75C",
+        "color_danger": "0xED4245",
+        "color_accent": "0xEB459E",
+        "language": "hu",
+        "default_stream_name": "Screen",
+        "game_role_prefix": "",
+        "presence_rotation_minutes": 5,
+        "presence_rotation": [
+            "stats",
+            "elites",
+            "games",
+            "sassy"
+        ]
+    },
+    "media": {
+        "patterns": [
+            "https?://(?:www\\.)?(?:youtube\\.com|youtu\\.be|tiktok\\.com|imgur\\.com|instagram\\.com|giphy\\.com|media\\.giphy\\.com|tenor\\.com|fb\\.watch|facebook\\.com|fbcdn\\.net)/[^\\s]+",
+            "https?://[^\\s]+\\.(?:jpg|jpeg|png|gif|webp|mp4|webm|mov)(?:\\?[^\\s]+)?"
+        ]
+    },
+    "user_mapping": {
+        "1395731197056913488": 495596107473223700,
+        "1101347627607531551": 495596107473223700,
+        "1256936259427762209": 317244795800125448,
+        "730166069767176343": 398986728024702997,
+        "806123538964283404": 968630689178206248,
+        "1438156842609148006": 1203114714553647224,
+        "1433209467314372618": 311597863878524929,
+        "1048673613097750642": 605062484050575371,
+        "984751623261810699": 221253342083416067,
+        "1367338073565696101": 295655509007138818,
+        "1209225941239472291": 535611292346482708
+    }
+}

@@ -5,6 +5,25 @@ from discord import app_commands
 from discord.ext import commands
 
 
+from iris.config import Config
+
+
+def is_loggable_author_id(bot_user, user_id: int | str | None, is_bot: bool, is_guild: bool = True) -> bool:
+    """Shared filter for audit logging and message archiving based on log_self/log_bots."""
+    if not is_guild:
+        return False
+    if not is_bot:
+        return True
+    if bot_user and str(user_id) == str(bot_user.id):
+        return Config.LOGGING.get("log_self", False)
+    return Config.LOGGING.get("log_bots", False)
+
+
+def is_loggable_user(bot_user, user, is_guild: bool = True) -> bool:
+    """Check whether events for a Discord user/member should be logged or archived."""
+    return is_loggable_author_id(bot_user, getattr(user, "id", None), bool(getattr(user, "bot", False)), is_guild)
+
+
 async def has_owner_access(bot, user: discord.abc.User, guild: discord.Guild | None = None) -> bool:
     """Return True only for the server owner or the bot application owner."""
     if guild is not None and user.id == guild.owner_id:

@@ -6,7 +6,6 @@ from discord.ext import commands
 
 from iris.config import Config, Messages, log
 from iris.discord.base import IrisCog
-from iris.discord.checks import has_owner_access
 from iris.rendering.charts import draw_user_activity_chart, render_chart_async
 from iris.ui.views import ModernLeaderboardView, ModernProfileView
 from iris.utils import ensure_utc, utc_now
@@ -20,43 +19,49 @@ class StatsCog(IrisCog):
 
     @app_commands.command(name="top", description=Messages.CMD_TOP_DESC)
     @app_commands.describe(timeframe=Messages.CMD_TOP_TF_DESC)
+    @app_commands.choices(
+        timeframe=[
+            app_commands.Choice(name=Messages.CHOICE_TF_WEEKLY, value="weekly"),
+            app_commands.Choice(name=Messages.CHOICE_TF_MONTHLY, value="monthly"),
+            app_commands.Choice(name=Messages.CHOICE_TF_ALLTIME, value="alltime"),
+        ]
+    )
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     async def top(self, interaction: discord.Interaction, timeframe: str = "alltime"):
         await interaction.response.defer(ephemeral=True)
         try:
-            top_10, u_stats = await self.engine.get_leaderboard(
-                interaction.guild, interaction.user, timeframe, self.bot.active_voice_sessions
+            top_10, _ = await self.engine.get_leaderboard(
+                interaction.guild, timeframe=timeframe, live_voice_sessions=self.bot.voice_tracker.active_sessions
             )
-            view = ModernLeaderboardView(top_10, timeframe, interaction.guild, u_stats)
+            view = ModernLeaderboardView(top_10, timeframe, interaction.guild)
             await interaction.followup.send(view=view, ephemeral=True)
         except Exception as e:
             log.error(f"Error in top command: {e}", exc_info=True)
             await interaction.followup.send(Messages.ERR_STATS_LOAD.format(e=e), ephemeral=True)
 
-    async def _prepare_profile(self, interaction, target_user, main_id, timeframe="me", static=False, shared_by=None):
-        _, profile = await self.engine.get_leaderboard(
-            interaction.guild,
-            user=target_user,
-            live_voice_sessions=self.bot.active_voice_sessions,
-            timeframe="alltime" if timeframe == "me" else timeframe,
+    async def _prepare_profile(self, interaction, target_user, main_id, timeframe="me"):
+        tf_norm = "alltime" if timeframe == "me" else timeframe
+        profile, social, partners, top_games, monthly_stats, avg_voice, joined_at, daily_rows = await asyncio.gather(
+            self.engine.get_user_profile(
+                interaction.guild,
+                target_user,
+                timeframe=tf_norm,
+                live_voice_sessions=self.bot.voice_tracker.active_sessions,
+            ),
+            self.db.activity.get_user_social_stats(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
+            self.db.voice.get_top_voice_partners(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
+            self.db.games.get_user_top_games(main_id, interaction.guild_id, limit=3),
+            self.db.activity.get_user_stats_for_period(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
+            self.db.voice.get_user_average_voice_duration(main_id, interaction.guild_id),
+            self.db.activity.get_user_join_date(main_id, interaction.guild_id),
+            self.db.activity.get_user_daily_activity(main_id, interaction.guild_id, days=7),
         )
 
         if not profile:
             return None, None
         user = profile.user
 
-        social, partners, top_games, monthly_data, avg_voice, joined_at, daily_rows = await asyncio.gather(
-            self.db.activity.get_user_social_stats(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
-            self.db.voice.get_top_voice_partners(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
-            self.db.games.get_user_top_games(main_id, interaction.guild_id, limit=3),
-            self.db.activity.get_leaderboard_data(interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
-            self.db.voice.get_user_average_voice_duration(main_id, interaction.guild_id),
-            self.db.activity.get_user_join_date(main_id, interaction.guild_id),
-            self.db.activity.get_user_daily_activity(main_id, interaction.guild_id, days=7),
-        )
-
-        user_monthly = monthly_data.get(main_id, {"messages": 0})
-        avg_daily = user_monthly["messages"] / Config.SOCIAL_STATS_DAYS
+        avg_daily = monthly_stats.get("messages", 0) / Config.SOCIAL_STATS_DAYS
 
         now_utc = utc_now()
         tenure_days = (now_utc - ensure_utc(joined_at)).days if joined_at else 0
@@ -67,9 +72,9 @@ class StatsCog(IrisCog):
         daily_activity = [(r[0], r[1], r[2]) for r in daily_rows]
 
         session_key = (interaction.guild_id, main_id)
-        if daily_activity and session_key in self.bot.active_voice_sessions:
+        if daily_activity and session_key in self.bot.voice_tracker.active_sessions:
             d_str, d_points, d_voice = daily_activity[-1]
-            sess = self.bot.active_voice_sessions[session_key]
+            sess = self.bot.voice_tracker.active_sessions[session_key]
             start = ensure_utc(sess.started_at)
             live_mins = max(0.0, (now_utc - start).total_seconds() / 60)
             live_points = live_mins * sess.multiplier
@@ -79,7 +84,7 @@ class StatsCog(IrisCog):
             chart_buf = await render_chart_async(
                 draw_user_activity_chart,
                 daily_activity,
-                f"Activity: {user.display_name}",
+                Messages.CHART_USER_ACTIVITY_TITLE.format(user=user.display_name),
                 points_label=Messages.VIS_POINTS,
                 voice_label=Messages.VIS_VOICE_MINS,
                 y_points_label=Messages.VIS_ACTIVITY_POINTS,
@@ -101,8 +106,6 @@ class StatsCog(IrisCog):
             efficiency=efficiency,
             chart_url=chart_url,
             timeframe=timeframe,
-            static=static,
-            shared_by=shared_by,
         )
         return view, chart_file
 
@@ -135,68 +138,40 @@ class StatsCog(IrisCog):
             return
 
         parts = custom_id.split(":")
-        current_tf = parts[1] if len(parts) >= 2 else "alltime"
         action = parts[2] if len(parts) >= 3 else parts[1]
 
-        if action in ("weekly", "monthly", "alltime"):
-            top_10, u_stats = await self.engine.get_leaderboard(
-                interaction.guild, interaction.user, action, self.bot.active_voice_sessions
-            )
-            view = ModernLeaderboardView(top_10, action, interaction.guild, u_stats)
-            await interaction.response.edit_message(view=view)
-            return
-
-        if action == "show_me":
-            await interaction.response.defer(ephemeral=True)
-            main_id = Config.get_main_id(interaction.user.id)
-            main_member = interaction.guild.get_member(main_id) or interaction.user
-            view, chart_file = await self._prepare_profile(interaction, main_member, main_id)
-            if not view:
-                await interaction.followup.send(Messages.ERR_NO_DATA_PERIOD, ephemeral=True)
-                return
-            if chart_file:
-                await interaction.followup.send(view=view, file=chart_file, ephemeral=True)
-            else:
-                await interaction.followup.send(view=view, ephemeral=True)
-            return
-
-        if action == "share":
-            if not await has_owner_access(self.bot, interaction.user, interaction.guild):
-                await interaction.response.send_message(Messages.ERR_NO_PERMISSION, ephemeral=True)
+        try:
+            if action in ("weekly", "monthly", "alltime"):
+                top_10, _ = await self.engine.get_leaderboard(
+                    interaction.guild, timeframe=action, live_voice_sessions=self.bot.voice_tracker.active_sessions
+                )
+                view = ModernLeaderboardView(top_10, action, interaction.guild)
+                await interaction.response.edit_message(view=view)
                 return
 
-            chart_file = None
-            if current_tf == "me":
+            if action == "show_me":
+                await interaction.response.defer(ephemeral=True)
                 main_id = Config.get_main_id(interaction.user.id)
                 main_member = interaction.guild.get_member(main_id) or interaction.user
-                view_shared, chart_file = await self._prepare_profile(
-                    interaction,
-                    main_member,
-                    main_id,
-                    static=True,
-                    shared_by=interaction.user.display_name,
-                )
-            else:
-                top_10, u_stats = await self.engine.get_leaderboard(
-                    interaction.guild, interaction.user, current_tf, self.bot.active_voice_sessions
-                )
-                view_shared = ModernLeaderboardView(
-                    top_10,
-                    current_tf,
-                    interaction.guild,
-                    u_stats,
-                    static=True,
-                    shared_by=interaction.user.display_name,
-                )
-
-            target_channel = self.bot.get_channel(Config.STATS_CHANNEL_ID) or interaction.channel
-            if chart_file:
-                await target_channel.send(view=view_shared, file=chart_file)
-            else:
-                await target_channel.send(view=view_shared)
-            await interaction.response.send_message(Messages.SUCCESS_SHARED, ephemeral=True)
+                view, chart_file = await self._prepare_profile(interaction, main_member, main_id)
+                if not view:
+                    await interaction.followup.send(Messages.ERR_NO_DATA_PERIOD, ephemeral=True)
+                    return
+                if chart_file:
+                    await interaction.followup.send(view=view, file=chart_file, ephemeral=True)
+                else:
+                    await interaction.followup.send(view=view, ephemeral=True)
+        except Exception as e:
+            log.error(f"Error handling stats component '{custom_id}': {e}", exc_info=True)
+            try:
+                msg = Messages.ERR_STATS_LOAD.format(e=e)
+                if interaction.response.is_done():
+                    await interaction.followup.send(msg, ephemeral=True)
+                else:
+                    await interaction.response.send_message(msg, ephemeral=True)
+            except discord.HTTPException:
+                pass
 
 
 async def setup(bot):
     await bot.add_cog(StatsCog(bot))
-

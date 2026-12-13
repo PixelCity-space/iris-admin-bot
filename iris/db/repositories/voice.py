@@ -77,6 +77,32 @@ class VoiceRepository(BaseRepository):
                 ORDER BY start_time DESC
             """, guild_id, cutoff)
 
+    async def record_voice_overlaps(
+        self,
+        user_id: int,
+        guild_id: int,
+        partner_overlaps: list[tuple[int, float]],
+    ) -> None:
+        """Record bidirectional voice overlap minutes between user_id and peers for today."""
+        if not partner_overlaps:
+            return
+        today = utc_today()
+        records: list[tuple[int, int, int, datetime.date, float]] = []
+        for partner_id, mins in partner_overlaps:
+            if partner_id == user_id or mins <= 0:
+                continue
+            records.append((user_id, partner_id, guild_id, today, mins))
+            records.append((partner_id, user_id, guild_id, today, mins))
+        if not records:
+            return
+        async with self.pool.acquire() as conn:
+            await conn.executemany("""
+                INSERT INTO voice_overlaps (user_id1, user_id2, guild_id, date, overlap_minutes)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT(user_id1, user_id2, guild_id, date) DO UPDATE SET
+                    overlap_minutes = voice_overlaps.overlap_minutes + EXCLUDED.overlap_minutes
+            """, records)
+
     async def get_top_voice_partners(self, user_id: int, guild_id: int, days: int = 30):
         cutoff_date = utc_today() - datetime.timedelta(days=days)
         async with self.pool.acquire() as conn:

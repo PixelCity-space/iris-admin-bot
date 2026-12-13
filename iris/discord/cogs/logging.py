@@ -1,128 +1,19 @@
+"""Real-time Discord audit log forwarder cog."""
+
 import discord
-from discord.ext import commands, tasks
+from discord.ext import commands
 
 from iris.config import Config, Messages, log
-from iris.utils import parse_color, utc_now
+from iris.discord.checks import is_loggable_author_id, is_loggable_user
+from iris.utils import ensure_utc, parse_color, utc_now
 
 
 class LoggingCog(commands.Cog):
+    """Forwards real-time guild, message, voice, and command audit events to configured log channels."""
+
     def __init__(self, bot):
         self.bot = bot
         self.db = bot.db
-        self._completed_sync_channels: set[tuple[int, int]] = set()
-
-    def cog_load(self):
-        if not self.prune_archive_loop.is_running():
-            self.prune_archive_loop.start()
-        if not self.historical_sync_loop.is_running():
-            self.historical_sync_loop.start()
-
-    def cog_unload(self):
-        self.prune_archive_loop.cancel()
-        self.historical_sync_loop.cancel()
-
-    @tasks.loop(hours=24)
-    async def prune_archive_loop(self):
-        archive_cfg = Config.LOGGING.get("archive", {})
-        if not archive_cfg.get("enabled", False):
-            return
-
-        retention = archive_cfg.get("retention_days", 30)
-        count = await self.db.archive.prune_database(retention if retention > 0 else None)
-        if count > 0:
-            log.info(f"Message archive pruned {count} old messages.")
-
-    @prune_archive_loop.before_loop
-    async def before_prune(self):
-        await self.bot.wait_until_ready()
-
-    @tasks.loop(seconds=60.0)
-    async def historical_sync_loop(self):
-        archive_cfg = Config.LOGGING.get("archive", {})
-        sync_cfg = archive_cfg.get("historical_sync", {})
-        if not sync_cfg.get("enabled", False) or not archive_cfg.get("enabled", False):
-            self.historical_sync_loop.change_interval(seconds=60.0)
-            return
-
-        delay = max(1, int(sync_cfg.get("delay_seconds", 10)))
-        batch = sync_cfg.get("batch_size", 100)
-        fetch_limit = min(100, batch) if batch > 0 else 100
-
-        channel_to_sync = None
-        sync_state = None
-        for guild in self.bot.guilds:
-            unread_candidates = [
-                ch for ch in guild.text_channels
-                if (guild.id, ch.id) not in self._completed_sync_channels
-                and ch.permissions_for(guild.me).read_message_history
-                and ch.permissions_for(guild.me).read_messages
-            ]
-            if not unread_candidates:
-                continue
-
-            states = await self.db.archive.get_sync_states_for_guild(guild.id)
-            for ch in unread_candidates:
-                state = states.get(ch.id, {"oldest_message_id": None, "is_completed": False})
-                if state["is_completed"]:
-                    self._completed_sync_channels.add((guild.id, ch.id))
-                elif channel_to_sync is None:
-                    channel_to_sync = ch
-                    sync_state = state
-
-            if channel_to_sync:
-                break
-
-        if not channel_to_sync:
-            self.historical_sync_loop.change_interval(seconds=60.0)
-            return
-
-        self.historical_sync_loop.change_interval(seconds=delay)
-        before_obj = discord.Object(id=sync_state["oldest_message_id"]) if sync_state["oldest_message_id"] else None
-        try:
-            messages = [m async for m in channel_to_sync.history(limit=fetch_limit, before=before_obj)]
-            if not messages:
-                await self.db.archive.update_sync_state(
-                    channel_to_sync.guild.id,
-                    channel_to_sync.id,
-                    sync_state["oldest_message_id"],
-                    True,
-                )
-                self._completed_sync_channels.add((channel_to_sync.guild.id, channel_to_sync.id))
-                log.info(f"Historical archive sync COMPLETED for #{channel_to_sync.name}")
-            else:
-                records = [
-                    (
-                        m.id,
-                        m.guild.id,
-                        m.channel.id,
-                        m.author.id,
-                        m.author.name,
-                        m.author.bot,
-                        m.content,
-                        "\n".join(a.url for a in m.attachments) if m.attachments else "",
-                        m.created_at,
-                    )
-                    for m in messages
-                ]
-                await self.db.archive.insert_messages_batch(records)
-
-                oldest_id = messages[-1].id
-                await self.db.archive.update_sync_state(channel_to_sync.guild.id, channel_to_sync.id, oldest_id, False)
-                log.info(f"Historical archive sync: Saved {len(messages)} messages from #{channel_to_sync.name}...")
-        except discord.Forbidden:
-            await self.db.archive.update_sync_state(
-                channel_to_sync.guild.id,
-                channel_to_sync.id,
-                sync_state["oldest_message_id"],
-                True,
-            )
-            self._completed_sync_channels.add((channel_to_sync.guild.id, channel_to_sync.id))
-        except Exception as e:
-            log.error(f"Error during historical sync for {channel_to_sync.name}: {e}")
-
-    @historical_sync_loop.before_loop
-    async def before_historical_sync(self):
-        await self.bot.wait_until_ready()
 
     def get_log_channel(self, event_name: str):
         if not Config.LOGGING.get("enabled", False):
@@ -136,6 +27,15 @@ class LoggingCog(commands.Cog):
         return self.bot.get_channel(int(channel_id)) if channel_id else None
 
     @staticmethod
+    async def _send_embed(channel, embed: discord.Embed) -> None:
+        try:
+            await channel.send(embed=embed)
+        except discord.Forbidden:
+            log.warning(f"Forbidden: Missing send_messages/embed_links permission in log channel #{getattr(channel, 'name', channel.id)}")
+        except discord.HTTPException as e:
+            log.error(f"HTTP error sending audit embed to channel {channel.id}: {e}", exc_info=True)
+
+    @staticmethod
     def create_base_embed(member, title: str, color: int | str) -> discord.Embed:
         embed = discord.Embed(
             description=title,
@@ -147,14 +47,10 @@ class LoggingCog(commands.Cog):
 
     @staticmethod
     def add_footer_info(embed: discord.Embed, user_id: int) -> None:
-        embed.set_footer(text=f"User ID: {user_id}")
+        embed.set_footer(text=Messages.LOG_FOOTER_USER_ID.format(id=user_id))
 
     def _is_archived_author_allowed(self, user_id: int | str | None, is_bot: bool) -> bool:
-        if not is_bot:
-            return True
-        if str(user_id) == str(self.bot.user.id):
-            return Config.LOGGING.get("log_self", True)
-        return Config.LOGGING.get("log_bots", False)
+        return is_loggable_author_id(self.bot.user, user_id, is_bot, is_guild=True)
 
     def _build_archived_embed(
         self,
@@ -174,27 +70,30 @@ class LoggingCog(commands.Cog):
                 embed.set_author(name=f"@{username}")
             self.add_footer_info(embed, uid)
         elif fallback_message_id is not None:
-            embed.set_footer(text=f"Message ID: {fallback_message_id}")
+            embed.set_footer(text=Messages.LOG_FOOTER_MSG_ID.format(id=fallback_message_id))
         return embed
 
     def should_log_user(self, user, is_guild: bool = True) -> bool:
-        if not is_guild:
-            return False
-        if user.bot:
-            if user == self.bot.user:
-                return Config.LOGGING.get("log_self", True)
-            return Config.LOGGING.get("log_bots", False)
-        return True
+        return is_loggable_user(self.bot.user, user, is_guild=is_guild)
 
-    async def get_audit_log_user(self, guild: discord.Guild, action_type, target_id=None):
-        if not guild.me.guild_permissions.view_audit_log:
+    async def get_audit_log_user(
+        self,
+        guild: discord.Guild,
+        action_type,
+        target_id=None,
+        max_age_seconds: int = 15,
+    ):
+        if not guild.me or not guild.me.guild_permissions.view_audit_log:
             return None
+        now = utc_now()
         try:
             async for entry in guild.audit_logs(action=action_type, limit=5):
+                if entry.created_at and (now - ensure_utc(entry.created_at)).total_seconds() > max_age_seconds:
+                    break
                 if target_id is None or (entry.target and entry.target.id == target_id):
                     return entry.user
         except discord.Forbidden:
-            pass
+            log.warning(f"Forbidden: Could not read audit logs for {action_type} in {guild.name}.")
         return None
 
     async def _build_audit_embed(self, guild: discord.Guild, action_type, target_id, title: str, color: int):
@@ -207,25 +106,6 @@ class LoggingCog(commands.Cog):
             embed.set_author(name=f"@{user.name}", icon_url=user.display_avatar.url)
             self.add_footer_info(embed, user.id)
         return embed
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        if not Config.LOGGING.get("archive", {}).get("enabled", False):
-            return
-        if not message.guild:
-            return
-        attachments = "\n".join(a.url for a in message.attachments) if message.attachments else ""
-        await self.db.archive.insert_message(
-            message.id,
-            message.guild.id,
-            message.channel.id,
-            message.author.id,
-            message.author.name,
-            message.author.bot,
-            message.content,
-            attachments,
-            message.created_at,
-        )
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
@@ -243,7 +123,10 @@ class LoggingCog(commands.Cog):
                 return
             embed = self.create_base_embed(message.author, title, Config.COLOR_DANGER)
             if message.content:
-                embed.add_field(name="Content", value=message.content[:1024], inline=False)
+                embed.add_field(name=Messages.FIELD_CONTENT, value=message.content[:1024], inline=False)
+            if message.attachments:
+                attachments_text = "\n".join(a.url for a in message.attachments)[:1024]
+                embed.add_field(name=Messages.FIELD_ATTACHMENTS, value=attachments_text, inline=False)
             self.add_footer_info(embed, message.author.id)
         else:
             archive_msg = None
@@ -253,11 +136,15 @@ class LoggingCog(commands.Cog):
                 return
 
             embed = self._build_archived_embed(archive_msg, title, Config.COLOR_DANGER)
-            embed.add_field(name="Content (Archived)", value=(archive_msg["content"] or "*Empty*")[:1024], inline=False)
+            embed.add_field(
+                name=Messages.FIELD_CONTENT_ARCHIVED,
+                value=(archive_msg["content"] or Messages.LOG_EMPTY_CONTENT)[:1024],
+                inline=False,
+            )
             if archive_msg["attachments"]:
-                embed.add_field(name="Attachments", value=archive_msg["attachments"][:1024], inline=False)
+                embed.add_field(name=Messages.FIELD_ATTACHMENTS, value=archive_msg["attachments"][:1024], inline=False)
 
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_raw_message_edit(self, payload):
@@ -278,14 +165,14 @@ class LoggingCog(commands.Cog):
                 return
 
             embed = self.create_base_embed(before_msg.author, title, Config.COLOR_WARNING)
-            embed.add_field(name=Messages.FIELD_BEFORE, value=(before_msg.content or "*Empty*")[:1024], inline=False)
-            embed.add_field(name=Messages.FIELD_AFTER, value=(after_content or "*Empty*")[:1024], inline=False)
+            embed.add_field(name=Messages.FIELD_BEFORE, value=(before_msg.content or Messages.LOG_EMPTY_CONTENT)[:1024], inline=False)
+            embed.add_field(name=Messages.FIELD_AFTER, value=(after_content or Messages.LOG_EMPTY_CONTENT)[:1024], inline=False)
             self.add_footer_info(embed, before_msg.author.id)
         else:
             author_data = payload.data.get("author", {})
             if not self._is_archived_author_allowed(author_data.get("id"), bool(author_data.get("bot"))):
                 return
-            if not after_content:
+            if after_content is None:
                 return
 
             archive_msg = None
@@ -302,13 +189,15 @@ class LoggingCog(commands.Cog):
             embed = self._build_archived_embed(
                 archive_msg, title, Config.COLOR_WARNING, fallback_message_id=payload.message_id
             )
-            embed.add_field(name=Messages.FIELD_BEFORE, value=(before_content or "*Empty*")[:1024], inline=False)
-            embed.add_field(name=Messages.FIELD_AFTER, value=(after_content or "*Empty*")[:1024], inline=False)
+            embed.add_field(name=Messages.FIELD_BEFORE, value=(before_content or Messages.LOG_EMPTY_CONTENT)[:1024], inline=False)
+            embed.add_field(name=Messages.FIELD_AFTER, value=(after_content or Messages.LOG_EMPTY_CONTENT)[:1024], inline=False)
 
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_member_join(self, member):
+        if not self.should_log_user(member, is_guild=True):
+            return
         channel = self.get_log_channel("member_join")
         if not channel:
             return
@@ -316,38 +205,52 @@ class LoggingCog(commands.Cog):
         embed.add_field(name=Messages.FIELD_MEMBER_COUNT, value=str(member.guild.member_count), inline=True)
         embed.add_field(name=Messages.FIELD_CREATED_AT, value=discord.utils.format_dt(member.created_at, "R"), inline=True)
         self.add_footer_info(embed, member.id)
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member):
+        if not self.should_log_user(member, is_guild=True):
+            return
         channel = self.get_log_channel("member_leave")
         if not channel:
             return
         embed = self.create_base_embed(member, Messages.LOG_MEMBER_LEAVE.format(user=member.mention), Config.COLOR_DANGER)
         embed.add_field(name=Messages.FIELD_MEMBER_COUNT, value=str(member.guild.member_count), inline=True)
         self.add_footer_info(embed, member.id)
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_member_ban(self, guild, user):
+        if not self.should_log_user(user, is_guild=True):
+            return
         channel = self.get_log_channel("member_ban")
         if not channel:
             return
         embed = self.create_base_embed(user, Messages.LOG_MEMBER_BAN.format(user=user.mention), Config.COLOR_DANGER)
+        moderator = await self.get_audit_log_user(guild, discord.AuditLogAction.ban, user.id)
+        if moderator:
+            embed.add_field(name=Messages.FIELD_MODERATOR, value=moderator.mention, inline=True)
         self.add_footer_info(embed, user.id)
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_member_unban(self, guild, user):
+        if not self.should_log_user(user, is_guild=True):
+            return
         channel = self.get_log_channel("member_unban")
         if not channel:
             return
         embed = self.create_base_embed(user, Messages.LOG_MEMBER_UNBAN.format(user=user.mention), Config.COLOR_SUCCESS)
+        moderator = await self.get_audit_log_user(guild, discord.AuditLogAction.unban, user.id)
+        if moderator:
+            embed.add_field(name=Messages.FIELD_MODERATOR, value=moderator.mention, inline=True)
         self.add_footer_info(embed, user.id)
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_member_update(self, before, after):
+        if not self.should_log_user(after, is_guild=True):
+            return
         channel = self.get_log_channel("member_update")
         if not channel:
             return
@@ -356,7 +259,7 @@ class LoggingCog(commands.Cog):
         changes = False
 
         if before.nick != after.nick:
-            embed.add_field(name="Nickname", value=f"`{before.nick}` → `{after.nick}`", inline=False)
+            embed.add_field(name=Messages.FIELD_NICKNAME, value=f"`{before.nick}` → `{after.nick}`", inline=False)
             changes = True
 
         if before.roles != after.roles:
@@ -372,7 +275,7 @@ class LoggingCog(commands.Cog):
         if not changes:
             return
         self.add_footer_info(embed, after.id)
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_guild_role_create(self, role):
@@ -387,7 +290,7 @@ class LoggingCog(commands.Cog):
             return
         embed.add_field(name=Messages.FIELD_NAME, value=role.name, inline=True)
         embed.add_field(name="ID", value=role.id, inline=True)
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role):
@@ -401,7 +304,7 @@ class LoggingCog(commands.Cog):
         if not embed:
             return
         embed.add_field(name="ID", value=role.id, inline=True)
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_guild_role_update(self, before, after):
@@ -425,8 +328,8 @@ class LoggingCog(commands.Cog):
         if before.name != after.name:
             embed.add_field(name=Messages.FIELD_NAME, value=f"`{before.name}` → `{after.name}`", inline=False)
         if before.color != after.color:
-            embed.add_field(name="Color", value=f"`{before.color}` → `{after.color}`", inline=False)
-        await channel.send(embed=embed)
+            embed.add_field(name=Messages.FIELD_COLOR, value=f"`{before.color}` → `{after.color}`", inline=False)
+        await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_guild_emojis_update(self, guild, before, after):
@@ -444,7 +347,7 @@ class LoggingCog(commands.Cog):
                     if embed:
                         embed.add_field(name=Messages.FIELD_NAME, value=emoji.name, inline=True)
                         embed.add_field(name="ID", value=emoji.id, inline=True)
-                        await channel_create.send(embed=embed)
+                        await self._send_embed(channel_create, embed)
 
         if channel_delete:
             for emoji in before:
@@ -455,7 +358,7 @@ class LoggingCog(commands.Cog):
                     )
                     if embed:
                         embed.add_field(name="ID", value=emoji.id, inline=True)
-                        await channel_delete.send(embed=embed)
+                        await self._send_embed(channel_delete, embed)
 
         if channel_update:
             before_by_id = {e.id: e for e in before}
@@ -467,8 +370,8 @@ class LoggingCog(commands.Cog):
                         Messages.LOG_EMOJI_UPDATE.format(emoji=a_emoji), Config.COLOR_WARNING,
                     )
                     if embed:
-                        embed.add_field(name="Name Change", value=f"`:{b_emoji.name}:` → `:{a_emoji.name}:`", inline=False)
-                        await channel_update.send(embed=embed)
+                        embed.add_field(name=Messages.FIELD_NAME_CHANGE, value=f"`:{b_emoji.name}:` → `:{a_emoji.name}:`", inline=False)
+                        await self._send_embed(channel_update, embed)
 
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel):
@@ -483,7 +386,7 @@ class LoggingCog(commands.Cog):
             return
         embed.add_field(name=Messages.FIELD_NAME, value=channel.name, inline=True)
         embed.add_field(name=Messages.FIELD_TYPE, value=str(channel.type), inline=True)
-        await log_channel.send(embed=embed)
+        await self._send_embed(log_channel, embed)
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel):
@@ -497,7 +400,7 @@ class LoggingCog(commands.Cog):
         if not embed:
             return
         embed.add_field(name=Messages.FIELD_TYPE, value=str(channel.type), inline=True)
-        await log_channel.send(embed=embed)
+        await self._send_embed(log_channel, embed)
 
     @commands.Cog.listener()
     async def on_guild_channel_update(self, before, after):
@@ -516,7 +419,7 @@ class LoggingCog(commands.Cog):
             embed.add_field(name=Messages.FIELD_NAME, value=f"`{before.name}` → `{after.name}`", inline=False)
         if before.category != after.category:
             embed.add_field(name=Messages.FIELD_CATEGORY, value=f"`{before.category}` → `{after.category}`", inline=False)
-        await log_channel.send(embed=embed)
+        await self._send_embed(log_channel, embed)
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):
@@ -530,7 +433,7 @@ class LoggingCog(commands.Cog):
                 embed.add_field(name=Messages.FIELD_CHANNEL, value=after.channel.name, inline=True)
                 embed.add_field(name=Messages.FIELD_MEMBER_COUNT, value=str(len(after.channel.members)), inline=True)
                 self.add_footer_info(embed, member.id)
-                await channel.send(embed=embed)
+                await self._send_embed(channel, embed)
         elif before.channel is not None and after.channel is None:
             channel = self.get_log_channel("voice_leave")
             if channel:
@@ -538,7 +441,7 @@ class LoggingCog(commands.Cog):
                 embed.add_field(name=Messages.FIELD_CHANNEL, value=before.channel.name, inline=True)
                 embed.add_field(name=Messages.FIELD_MEMBER_COUNT, value=str(len(before.channel.members)), inline=True)
                 self.add_footer_info(embed, member.id)
-                await channel.send(embed=embed)
+                await self._send_embed(channel, embed)
         elif before.channel is not None and after.channel is not None and before.channel != after.channel:
             channel = self.get_log_channel("voice_switch")
             if channel:
@@ -546,7 +449,7 @@ class LoggingCog(commands.Cog):
                 embed.add_field(name=Messages.FIELD_FROM, value=before.channel.name, inline=True)
                 embed.add_field(name=Messages.FIELD_TO, value=after.channel.name, inline=True)
                 self.add_footer_info(embed, member.id)
-                await channel.send(embed=embed)
+                await self._send_embed(channel, embed)
 
     @commands.Cog.listener()
     async def on_app_command_completion(
@@ -558,8 +461,11 @@ class LoggingCog(commands.Cog):
         if not channel:
             return
 
-        embed = self.create_base_embed(interaction.user, Messages.LOG_COMMAND_USED.format(command=command.name), Config.COLOR_PRIMARY)
-        embed.add_field(name=Messages.FIELD_CHANNEL, value=interaction.channel.mention, inline=True)
+        embed = self.create_base_embed(
+            interaction.user, Messages.LOG_COMMAND_USED.format(command=command.qualified_name), Config.COLOR_PRIMARY
+        )
+        chan_display = getattr(interaction.channel, "mention", str(interaction.channel_id or "DM"))
+        embed.add_field(name=Messages.FIELD_CHANNEL, value=chan_display, inline=True)
 
         if hasattr(interaction, "data") and isinstance(interaction.data, dict) and "options" in interaction.data:
             opts = [f"`{opt.get('name')}`: `{opt.get('value')}`" for opt in interaction.data["options"]]
@@ -567,9 +473,8 @@ class LoggingCog(commands.Cog):
                 embed.add_field(name=Messages.FIELD_OPTIONS, value="\n".join(opts), inline=False)
 
         self.add_footer_info(embed, interaction.user.id)
-        await channel.send(embed=embed)
+        await self._send_embed(channel, embed)
 
 
 async def setup(bot):
     await bot.add_cog(LoggingCog(bot))
-

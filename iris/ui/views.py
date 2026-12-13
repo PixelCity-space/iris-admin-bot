@@ -1,51 +1,43 @@
 import discord
-from discord.ui import TextInput
 
-from iris.config import Config, Messages, get_feedback, log, t
+from iris.config import Config, Messages, log
 from iris.ui.icons import Icons
 from iris.utils import utc_now
 
 
 class ModernLeaderboardView(discord.ui.LayoutView):
-    """Builds the interactive Top 10 leaderboard LayoutView."""
+    """Builds the interactive ephemeral Top 10 leaderboard LayoutView."""
 
-    def __init__(self, items, timeframe, guild, user_data=None, show_user=False, static=False, shared_by=None):
+    def __init__(self, items, timeframe, guild):
         super().__init__()
         self.guild = guild
         self.timeframe = timeframe
-        self.user_data = user_data
-        self.show_user = show_user
-        self.static = static
-        self.shared_by = shared_by
         self.setup_layout(items)
 
     def setup_layout(self, items):
         title_text = Messages.get_lb_title(self.timeframe)
-        container_items = []
-
-        if self.shared_by:
-            container_items.append(discord.ui.TextDisplay(Messages.LB_SHARED_BY.format(user=self.shared_by)))
-            container_items.append(discord.ui.Separator())
-
-        container_items.append(discord.ui.TextDisplay(f"# {title_text}"))
-        container_items.append(discord.ui.Separator())
+        container_items = [
+            discord.ui.TextDisplay(f"# {title_text}"),
+            discord.ui.Separator(),
+        ]
 
         if not items:
             container_items.append(discord.ui.TextDisplay(Messages.LB_EMPTY))
         else:
             for i, entry in enumerate(items, 1):
                 m = self.guild.get_member(entry.user_id)
-                if self.static:
-                    name = f"**{m.display_name}**" if m else Messages.LB_UNKNOWN_USER.format(id=entry.user_id)
-                else:
-                    name = m.mention if m else Messages.LB_UNKNOWN_USER.format(id=entry.user_id)
+                name = m.mention if m else Messages.LB_UNKNOWN_USER.format(id=entry.user_id)
 
                 medal = {1: str(Icons.MEDAL_1), 2: str(Icons.MEDAL_2), 3: str(Icons.MEDAL_3)}.get(i, f"**{i:02d}.**")
-                info = (
-                    f"{medal} {name} - **{entry.points:,.2f} {Messages.LB_POINTS}**\n"
-                    f"╰ `M: {entry.messages} | R: {entry.reactions} | V: {int(entry.voice_minutes)}p | "
-                    f"Me: {entry.media_count} | S: {int(entry.stream_minutes)}p`"
+                details = Messages.LB_ENTRY_STATS.format(
+                    msg=entry.messages,
+                    reac=entry.reactions,
+                    voice=int(entry.voice_minutes),
+                    media=entry.media_count,
+                    stream=int(entry.stream_minutes),
+                    unit=Messages.VIS_MIN_SUFFIX,
                 )
+                info = f"{medal} {name} - **{entry.points:,.2f} {Messages.LB_POINTS}**\n╰ `{details}`"
                 container_items.append(discord.ui.TextDisplay(info))
 
                 if i < len(items):
@@ -54,28 +46,26 @@ class ModernLeaderboardView(discord.ui.LayoutView):
         container_items.append(discord.ui.Separator())
         container_items.append(discord.ui.TextDisplay(Messages.LB_FOOTER_POINTS))
 
-        if not self.static:
-            row = discord.ui.ActionRow()
-            for tf, label in [
-                ("weekly", Messages.BTN_WEEKLY),
-                ("monthly", Messages.BTN_MONTHLY),
-                ("alltime", Messages.BTN_ALLTIME),
-            ]:
-                btn = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, custom_id=f"top:{self.timeframe}:{tf}")
-                if tf == self.timeframe:
-                    btn.style = discord.ButtonStyle.primary
-                    btn.disabled = True
-                row.add_item(btn)
+        row = discord.ui.ActionRow()
+        for tf, label in [
+            ("weekly", Messages.BTN_WEEKLY),
+            ("monthly", Messages.BTN_MONTHLY),
+            ("alltime", Messages.BTN_ALLTIME),
+        ]:
+            btn = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, custom_id=f"top:{self.timeframe}:{tf}")
+            if tf == self.timeframe:
+                btn.style = discord.ButtonStyle.primary
+                btn.disabled = True
+            row.add_item(btn)
 
-            row.add_item(discord.ui.Button(label=Messages.BTN_MY_RANK, style=discord.ButtonStyle.secondary, custom_id=f"top:{self.timeframe}:show_me"))
-            row.add_item(discord.ui.Button(label=Messages.BTN_SHARE, style=discord.ButtonStyle.success, custom_id=f"top:{self.timeframe}:share"))
-            container_items.append(row)
+        row.add_item(discord.ui.Button(label=Messages.BTN_MY_RANK, style=discord.ButtonStyle.secondary, custom_id=f"top:{self.timeframe}:show_me"))
+        container_items.append(row)
 
         self.add_item(discord.ui.Container(*container_items, accent_color=discord.Color(Config.COLOR_PRIMARY)))
 
 
 class ModernProfileView(discord.ui.LayoutView):
-    """Builds the user's statistics profile card LayoutView."""
+    """Builds the interactive ephemeral user profile card LayoutView."""
 
     def __init__(
         self,
@@ -90,27 +80,17 @@ class ModernProfileView(discord.ui.LayoutView):
         efficiency=0,
         chart_url=None,
         timeframe="me",
-        static=False,
-        shared_by=None,
     ):
         super().__init__()
         self.timeframe = timeframe
-        self.static = static
-        self.shared_by = shared_by
         user = profile.user
-        container_items = []
-
-        if self.shared_by:
-            container_items.append(discord.ui.TextDisplay(Messages.PROFILE_SHARED_BY.format(user=self.shared_by)))
-            container_items.append(discord.ui.Separator())
-
-        container_items.append(
+        container_items = [
             discord.ui.Section(
                 f"# {user.display_name} • #{profile.rank}. {Messages.PROFILE_RANK}\n{Messages.PROFILE_SUBTITLE}",
                 accessory=discord.ui.Thumbnail(user.display_avatar.url),
-            )
-        )
-        container_items.append(discord.ui.Separator())
+            ),
+            discord.ui.Separator(),
+        ]
 
         stats_text = (
             Messages.STAT_TOTAL_SCORE.format(points=f"{profile.points:,.2f}")
@@ -143,22 +123,12 @@ class ModernProfileView(discord.ui.LayoutView):
         social_lines = []
         top_channel = social.get("top_channel") if social else None
         if top_channel:
-            ch = user.guild.get_channel(top_channel)
-            name = f"#{ch.name}" if ch else f"#{top_channel}"
-            if self.static:
-                social_lines.append(Messages.SOCIAL_FAV_ROOM_STATIC.format(name=name))
-            else:
-                social_lines.append(Messages.SOCIAL_FAV_ROOM.format(id=top_channel))
+            social_lines.append(Messages.SOCIAL_FAV_ROOM.format(id=top_channel))
         if social and social.get("top_emoji"):
             social_lines.append(Messages.SOCIAL_FAV_EMOJI.format(emoji=social["top_emoji"]))
         if partners:
             for pid, _ in partners[:1]:
-                p = user.guild.get_member(pid)
-                name = f"**{p.display_name}**" if p else f"**{pid}**"
-                if self.static:
-                    social_lines.append(Messages.SOCIAL_BEST_FRIEND_STATIC.format(name=name))
-                else:
-                    social_lines.append(Messages.SOCIAL_BEST_FRIEND.format(id=pid))
+                social_lines.append(Messages.SOCIAL_BEST_FRIEND.format(id=pid))
 
         if social_lines:
             container_items.append(discord.ui.TextDisplay(Messages.SECTION_COMMUNITY + "\n" + "\n".join(social_lines)))
@@ -180,101 +150,141 @@ class ModernProfileView(discord.ui.LayoutView):
 
         if chart_url:
             container_items.append(discord.ui.Separator())
-            container_items.append(discord.ui.TextDisplay(f"{Messages.SECTION_ACTIVITY} (7D)"))
+            container_items.append(discord.ui.TextDisplay(Messages.SECTION_ACTIVITY_7D))
             mg = discord.ui.MediaGallery()
             mg.add_item(media=chart_url)
             container_items.append(mg)
 
-        if not self.static:
-            container_items.append(discord.ui.Separator())
-            row = discord.ui.ActionRow()
-            for tf, label in [
-                ("weekly", Messages.BTN_WEEKLY),
-                ("monthly", Messages.BTN_MONTHLY),
-                ("alltime", Messages.BTN_ALLTIME),
-            ]:
-                row.add_item(discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, custom_id=f"top:{self.timeframe}:{tf}"))
+        container_items.append(discord.ui.Separator())
+        row = discord.ui.ActionRow()
+        for tf, label in [
+            ("weekly", Messages.BTN_WEEKLY),
+            ("monthly", Messages.BTN_MONTHLY),
+            ("alltime", Messages.BTN_ALLTIME),
+        ]:
+            row.add_item(discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, custom_id=f"top:{self.timeframe}:{tf}"))
 
-            row.add_item(discord.ui.Button(label=Messages.BTN_MY_RANK, style=discord.ButtonStyle.primary, custom_id=f"top:{self.timeframe}:show_me", disabled=True))
-            row.add_item(discord.ui.Button(label=Messages.BTN_SHARE, style=discord.ButtonStyle.success, custom_id=f"top:{self.timeframe}:share"))
-            container_items.append(row)
+        row.add_item(discord.ui.Button(label=Messages.BTN_MY_RANK, style=discord.ButtonStyle.primary, custom_id=f"top:{self.timeframe}:show_me", disabled=True))
+        container_items.append(row)
 
         self.add_item(discord.ui.Container(*container_items, accent_color=discord.Color(Config.COLOR_PRIMARY)))
+
+
+def _build_elites_nav_row(active_tab: str) -> discord.ui.ActionRow:
+    """Build the 2-tab navigation row shared by weekly standings and GOAT log views."""
+    row = discord.ui.ActionRow()
+    for tab_id, label in [
+        ("weekly", Messages.BTN_ELITES_WEEKLY),
+        ("leaderboard", Messages.BTN_ELITES_GOAT),
+    ]:
+        is_active = active_tab == tab_id
+        row.add_item(
+            discord.ui.Button(
+                label=label,
+                style=discord.ButtonStyle.primary if is_active else discord.ButtonStyle.secondary,
+                custom_id=f"elites:{tab_id}",
+                disabled=is_active,
+            )
+        )
+    return row
 
 
 class ModernElitesView(discord.ui.LayoutView):
-    """Weekly Elite standings/announcement LayoutView."""
+    """Ephemeral weekly Elite standings & personal progress LayoutView."""
 
-    def __init__(self, guild, elite_data, hof_notices=None, title=None, footer=None):
+    def __init__(
+        self,
+        guild,
+        elite_data,
+        personal_lines=None,
+        own_wins: int | None = None,
+        win_threshold: int | None = None,
+    ):
         super().__init__()
         try:
-            self.setup_layout(guild, elite_data, hof_notices, title, footer)
+            self.setup_layout(guild, elite_data, personal_lines, own_wins, win_threshold)
         except Exception as e:
             log.error(f"Error in ModernElitesView init: {e}", exc_info=True)
 
-    def setup_layout(self, guild, elite_data, hof_notices, title, footer):
-        container_items = []
-
-        title = title or Messages.ELITES_TITLE
-        container_items.append(discord.ui.TextDisplay(f"# {title}\n{utc_now().strftime('%Y-%m-%d')}"))
-        container_items.append(discord.ui.Separator())
+    def setup_layout(
+        self,
+        guild,
+        elite_data,
+        personal_lines=None,
+        own_wins: int | None = None,
+        win_threshold: int | None = None,
+    ):
+        container_items: list[discord.ui.Item] = [
+            discord.ui.TextDisplay(f"# {Messages.WEEKLY_STANDINGS_TITLE}\n{utc_now().strftime('%Y-%m-%d')}"),
+            discord.ui.Separator(),
+        ]
 
         winners_list = list(elite_data.items())
-        for i, (_cat_id, (leader_id, value, msg_template)) in enumerate(winners_list):
-            member = guild.get_member(leader_id)
-            name = member.display_name if member else f"Ismeretlen ({leader_id})"
-            container_items.append(discord.ui.TextDisplay(f"### {msg_template.format(name=name, value=value)}"))
-            if i < len(winners_list) - 1:
-                container_items.append(discord.ui.Separator())
+        if not winners_list:
+            container_items.append(discord.ui.TextDisplay(Messages.ELITE_NO_WEEKLY_DATA))
+        else:
+            for i, (_cat_id, (leader_id, value, msg_template)) in enumerate(winners_list):
+                member = guild.get_member(leader_id)
+                name = member.display_name if member else Messages.LB_UNKNOWN_USER.format(id=leader_id)
+                container_items.append(discord.ui.TextDisplay(f"### {msg_template.format(name=name, value=value)}"))
+                if i < len(winners_list) - 1:
+                    container_items.append(discord.ui.Separator())
 
-        if hof_notices:
+        if personal_lines:
+            progress_block = list(personal_lines)
+            if own_wins is not None and win_threshold:
+                if own_wins >= win_threshold:
+                    goat_line = f"{Icons.TROPHY} {Messages.ELITE_LOG_GOAT_DONE.format(wins=own_wins)}"
+                else:
+                    goat_line = f"{Icons.TROPHY} {Messages.ELITE_LOG_GOAT_PROGRESS.format(wins=own_wins, threshold=win_threshold)}"
+                progress_block.append(f"**GOAT:** {goat_line}")
             container_items.append(discord.ui.Separator())
-            container_items.append(discord.ui.TextDisplay(f"## {Messages.ELITE_HALL_OF_FAME_TITLE}\n" + "\n".join(hof_notices)))
+            container_items.append(
+                discord.ui.TextDisplay(f"## {Messages.WEEKLY_YOUR_PROGRESS}\n" + "\n".join(progress_block))
+            )
 
-        footer = footer or Messages.ELITES_FOOTER
         container_items.append(discord.ui.Separator())
-        container_items.append(discord.ui.TextDisplay(f"*{footer}*"))
+        container_items.append(discord.ui.TextDisplay(f"*{Messages.WEEKLY_STANDINGS_FOOTER}*"))
+        container_items.append(discord.ui.Separator())
+        container_items.append(_build_elites_nav_row("weekly"))
 
         self.add_item(discord.ui.Container(*container_items, accent_color=discord.Color(Config.COLOR_PRIMARY)))
 
 
-class AltAccountModal(discord.ui.Modal):
-    """Modal for linking an alt Discord account to a main account."""
+class ModernEliteLogView(discord.ui.LayoutView):
+    """Sorted Elite Hall of Fame & total wins leaderboard LayoutView."""
 
-    def __init__(self):
-        super().__init__(title=t("MODAL_ALT_TITLE"))
+    def __init__(self, guild, ranked_users, cat_labels, threshold: int):
+        super().__init__()
+        container_items: list[discord.ui.Item] = [
+            discord.ui.TextDisplay(f"# {Icons.ELITE_LOG} {Messages.REPORT_ELITES_TITLE}"),
+            discord.ui.Separator(),
+        ]
 
-        self.alt_id = TextInput(
-            label=t("MODAL_ALT_LABEL"),
-            placeholder=t("MODAL_ALT_PLACEHOLDER"),
-            min_length=17,
-            max_length=20,
-            required=True,
-        )
-        self.main_id = TextInput(
-            label=t("MODAL_MAIN_LABEL"),
-            placeholder=t("MODAL_MAIN_PLACEHOLDER"),
-            min_length=17,
-            max_length=20,
-            required=True,
-        )
-
-        self.add_item(self.alt_id)
-        self.add_item(self.main_id)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        if not self.alt_id.value.isdigit() or not self.main_id.value.isdigit():
-            await interaction.response.send_message(get_feedback("ERR_INVALID_ID"), ephemeral=True)
-            return
-
-        alt_id_int = int(self.alt_id.value)
-        main_id_int = int(self.main_id.value)
-
-        if Config.update_user_mapping(alt_id_int, main_id_int):
-            await interaction.response.send_message(
-                get_feedback("MODAL_ALT_SUCCESS", alt_id=alt_id_int, main_id=main_id_int),
-                ephemeral=True,
-            )
+        if not ranked_users:
+            container_items.append(discord.ui.TextDisplay(Messages.REPORT_ELITES_EMPTY))
         else:
-            await interaction.response.send_message(get_feedback("ERR_CONFIG_SAVE"), ephemeral=True)
+            for i, (uid, categories) in enumerate(ranked_users, 1):
+                member = guild.get_member(uid)
+                name = member.display_name if member else Messages.LB_UNKNOWN_USER.format(id=uid)
+                total_wins = sum(categories.values())
+                medal = {1: str(Icons.MEDAL_1), 2: str(Icons.MEDAL_2), 3: str(Icons.MEDAL_3)}.get(i, f"**{i:02d}.**")
+
+                if total_wins >= threshold:
+                    goat_status = f"{Icons.TROPHY} {Messages.ELITE_LOG_GOAT_DONE.format(wins=total_wins)}"
+                else:
+                    goat_status = Messages.ELITE_LOG_GOAT_PROGRESS.format(wins=total_wins, threshold=threshold)
+
+                summary = " | ".join(f"{cat_labels.get(cat, cat)}: **{wins}x**" for cat, wins in categories.items())
+                container_items.append(discord.ui.TextDisplay(f"{medal} **{name}** — `{goat_status}`\n╰ {summary}"))
+                if i < len(ranked_users):
+                    container_items.append(discord.ui.Separator())
+
+        container_items.append(discord.ui.Separator())
+        container_items.append(
+            discord.ui.TextDisplay(f"*{Messages.ELITE_LOG_FOOTER.format(threshold=threshold)}*")
+        )
+        container_items.append(discord.ui.Separator())
+        container_items.append(_build_elites_nav_row("leaderboard"))
+        self.add_item(discord.ui.Container(*container_items, accent_color=discord.Color(0xFFD700)))
 
