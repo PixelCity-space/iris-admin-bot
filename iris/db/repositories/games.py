@@ -43,6 +43,7 @@ class GamesRepository(BaseRepository):
                 INSERT INTO game_activity (user_id, guild_id, role_name, last_played, total_minutes)
                 VALUES ($1, $2, $3, $4, $5)
                 ON CONFLICT(user_id, guild_id, role_name) DO UPDATE SET
+                    last_played = EXCLUDED.last_played,
                     total_minutes = game_activity.total_minutes + EXCLUDED.total_minutes
             """, user_id, guild_id, game_name, now, minutes)
 
@@ -68,11 +69,11 @@ class GamesRepository(BaseRepository):
                 return await conn.fetch(f"""
                     SELECT game_name as display_name, COUNT(DISTINCT user_id) as user_count, SUM(minutes) as total_minutes
                     FROM daily_game_stats WHERE guild_id = $1 AND date >= $2
-                    GROUP BY game_name ORDER BY total_minutes DESC{limit_clause}
+                    GROUP BY game_name HAVING SUM(minutes) > 0 ORDER BY total_minutes DESC{limit_clause}
                 """, guild_id, cutoff)
             return await conn.fetch(f"""
                 SELECT role_name as display_name, COUNT(DISTINCT user_id) as user_count, SUM(total_minutes) as total_minutes
-                FROM game_activity WHERE guild_id = $1
+                FROM game_activity WHERE guild_id = $1 AND total_minutes > 0
                 GROUP BY role_name ORDER BY total_minutes DESC{limit_clause}
             """, guild_id)
 
@@ -82,7 +83,7 @@ class GamesRepository(BaseRepository):
             return await conn.fetch("""
                 SELECT role_name, user_id, total_minutes, last_played
                 FROM game_activity
-                WHERE guild_id = $1
+                WHERE guild_id = $1 AND total_minutes > 0
                 ORDER BY role_name ASC, total_minutes DESC
             """, guild_id)
 
@@ -120,7 +121,7 @@ class GamesRepository(BaseRepository):
             return await conn.fetch("""
                 SELECT role_name as name, total_minutes as minutes
                 FROM game_activity
-                WHERE user_id = $1 AND guild_id = $2
+                WHERE user_id = $1 AND guild_id = $2 AND total_minutes > 0
                 ORDER BY total_minutes DESC LIMIT $3
             """, user_id, guild_id, limit)
 

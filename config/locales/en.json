@@ -6,7 +6,7 @@
     "LB_EMPTY": "*Not enough data for this period... Be the first!*",
     "LB_UNKNOWN_USER": "Unknown ({id})",
     "LB_POINTS": "points",
-    "LB_FOOTER_POINTS": "Msg 1+ (Len/10) | Reaction 5 | Media +3 | Voice 1-2/min | Stream +2/min",
+    "LB_FOOTER_POINTS": "Msg 1+ (max 6) | Reaction 2 | Media +3 | Voice 1-2/min (2+ peers) | Stream +2 / Video +1",
     "BTN_WEEKLY": "Weekly",
     "BTN_MONTHLY": "Monthly",
     "BTN_ALLTIME": "All-time",

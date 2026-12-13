@@ -33,9 +33,19 @@ class ActivityProcessor:
         return cls._compiled_patterns
 
     @staticmethod
-    def calculate_message_points(content: str) -> float:
+    def _effective_message_text(content: str) -> str:
+        normalized = " ".join((content or "").split())
+        if not normalized:
+            return ""
+        collapsed_chars = re.sub(r"(.)\1{2,}", r"\1\1\1", normalized)
+        unique_words = dict.fromkeys(w.lower() for w in collapsed_chars.split())
+        return " ".join(unique_words)
+
+    @classmethod
+    def calculate_message_points(cls, content: str) -> float:
         score = Config.POINTS_MESSAGE_BASE
-        length_bonus = len(content) / Config.POINTS_MESSAGE_SCALE
+        effective = cls._effective_message_text(content)
+        length_bonus = len(effective) / Config.POINTS_MESSAGE_SCALE
         score += min(length_bonus, Config.POINTS_MESSAGE_MAX)
         return score
 
@@ -54,21 +64,48 @@ class ActivityProcessor:
         return cls.contains_media(message.content)
 
     @staticmethod
-    def get_voice_components(member: discord.Member | None):
+    def has_human_peer(channel, main_id: int) -> bool:
+        if not channel:
+            return False
+        return any(
+            not m.bot and Config.get_main_id(m.id) != main_id
+            for m in getattr(channel, "members", ())
+        )
+
+    @staticmethod
+    def _is_active_member_voice(member: discord.Member | None) -> bool:
         if not member or not member.voice or not member.voice.channel:
+            return False
+        channel = member.voice.channel
+        afk_ch = getattr(getattr(member, "guild", None), "afk_channel", None)
+        if channel.id == Config.AFK_CHANNEL_ID or (afk_ch is not None and channel == afk_ch):
+            return False
+        if member.voice.self_deaf or member.voice.deaf:
+            return False
+        return True
+
+    @classmethod
+    def is_active_voice(cls, members: list[discord.Member]) -> bool:
+        return any(cls._is_active_member_voice(m) for m in members)
+
+    @classmethod
+    def get_voice_components(cls, member: discord.Member | None):
+        if not cls._is_active_member_voice(member):
+            if member and member.voice and member.voice.channel:
+                ch = member.voice.channel
+                afk_ch = getattr(getattr(member, "guild", None), "afk_channel", None)
+                if ch.id == Config.AFK_CHANNEL_ID or (afk_ch is not None and ch == afk_ch):
+                    return 0, 0, 0, None, False, "AFK"
+                if member.voice.self_deaf or member.voice.deaf:
+                    return 0, 0, 0, None, False, "Deafened"
             return 0, 0, 0, None, False, "Inactive"
 
-        if member.voice.channel.id == Config.AFK_CHANNEL_ID:
-            return 0, 0, 0, None, False, "AFK"
+        main_id = Config.get_main_id(member.id)
+        if not cls.has_human_peer(member.voice.channel, main_id):
+            return 0, 0, 0, None, False, "Solo"
 
-        base = 2
-        desc = "Voice"
-        if member.voice.self_deaf or member.voice.deaf:
-            base = 0
-            desc = "Deafened"
-        elif member.voice.self_mute or member.voice.mute:
-            base = 1
-            desc = "Muted"
+        base = 1 if (member.voice.self_mute or member.voice.mute) else Config.POINTS_VOICE
+        desc = "Muted" if base == 1 else "Voice"
 
         stream_bonus = 0
         video_bonus = 0
@@ -120,21 +157,21 @@ class ActivityProcessor:
             status_parts.append("Video")
 
         if not status_parts:
-            desc = "Voice" if best_base == 2 else ("Muted" if best_base == 1 else "Deafened/AFK")
+            desc = "Voice" if best_base >= 2 else ("Muted" if best_base == 1 else "Deafened/AFK/Solo")
         else:
             desc = " + ".join(status_parts)
 
         return final_tier, has_any_streaming, desc
 
-    @staticmethod
-    def is_qualified(member: discord.Member | None) -> bool:
+    @classmethod
+    def is_qualified(cls, member: discord.Member | None) -> bool:
         if not member or member.bot:
             return False
         if any(role.id in Config.BASIC_MEMBER_EXCLUDED_ROLES for role in member.roles):
             return False
-        if not member.voice or not member.voice.channel:
+        if not cls._is_active_member_voice(member):
             return False
-        if member.voice.self_mute or member.voice.mute or member.voice.self_deaf or member.voice.deaf:
+        if member.voice.self_mute or member.voice.mute:
             return False
-        return any(not m.bot and m.id != member.id for m in member.voice.channel.members)
+        return cls.has_human_peer(member.voice.channel, Config.get_main_id(member.id))
 

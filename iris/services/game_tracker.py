@@ -11,6 +11,7 @@ class GameTracker:
         self.bot = bot
         self.active_sessions: dict[tuple[int, int, str], object] = {}
         self.active_players: dict[tuple[int, int, str], set[int]] = {}
+        self._missing_role_warned: set[tuple[int, str]] = set()
 
     async def load_franchises(self) -> None:
         self.active_sessions = await self.db.games.get_active_game_sessions()
@@ -45,7 +46,15 @@ class GameTracker:
             return False
         role = discord.utils.get(member.guild.roles, name=game)
         if not role:
+            warn_key = (member.guild.id, game)
+            if warn_key not in self._missing_role_warned:
+                self._missing_role_warned.add(warn_key)
+                log.warning(
+                    f"Missing Discord role '{game}' in {member.guild.name} ({member.guild.id}); "
+                    f"skipping auto-role assignment."
+                )
             return False
+        self._missing_role_warned.discard((member.guild.id, game))
 
         for target in members:
             if role not in target.roles:
@@ -114,7 +123,8 @@ class GameTracker:
                     await self.db.games.start_game_session(main_id, member.guild.id, game, now)
 
                 bot_assigned = await self._assign_game_role(member, main_id, game, [member])
-                await self.db.games.update_game_activity(main_id, member.guild.id, game, bot_assigned=bot_assigned)
+                if bot_assigned:
+                    await self.db.games.update_game_activity(main_id, member.guild.id, game, bot_assigned=True)
 
     async def handle_presence_update(self, before: discord.Member, after: discord.Member) -> None:
         if after.bot or not after.guild:
@@ -152,7 +162,8 @@ class GameTracker:
 
                 linked_members = InactivityService.get_linked_accounts(after.guild, main_id, after)
                 bot_assigned = await self._assign_game_role(after, main_id, game, linked_members)
-                await self.db.games.update_game_activity(main_id, after.guild.id, game, bot_assigned=bot_assigned)
+                if bot_assigned:
+                    await self.db.games.update_game_activity(main_id, after.guild.id, game, bot_assigned=True)
 
         for game in (before_games - after_games):
             key = (main_id, after.guild.id, game)
@@ -172,7 +183,15 @@ class GameTracker:
                     continue
 
                 role = discord.utils.get(guild.roles, name=role_name)
-                if role and role in member.roles:
+                if not role:
+                    warn_key = (guild.id, role_name)
+                    if warn_key not in self._missing_role_warned:
+                        self._missing_role_warned.add(warn_key)
+                        log.warning(
+                            f"Missing Discord role '{role_name}' in {guild.name} ({guild.id}) during inactive cleanup."
+                        )
+                    continue
+                if role in member.roles:
                     try:
                         await member.remove_roles(role)
                         log.info(

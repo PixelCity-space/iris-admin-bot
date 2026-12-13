@@ -13,7 +13,7 @@ from iris.utils import parse_color, utc_now
 _CATEGORY_CONFIG_MAP = {
     "spotify": "spotify",
     "gamer_total": "godgamer",
-    "gamer_variety": "godgamer",
+    "gamer_variety": "variety",
     "streamer": "streamer",
     "media": "media",
 }
@@ -127,13 +127,18 @@ class ElitesCog(IrisCog):
         categories = self._build_categories(guild, stats)
 
         last_elites = await self.db.elites.get_last_elites(guild.id)
+        new_role_pairs: set[tuple[int, int]] = {
+            (data[0], role_id)
+            for data, role_id, _msg_template in categories.values()
+            if data and role_id
+        }
         roles_to_remove = set()
         for category, user_id in last_elites.items():
             member = guild.get_member(user_id)
             if member:
                 cfg_key = _CATEGORY_CONFIG_MAP.get(category)
                 role_id = Config.ELITE_ROLES.get(cfg_key, {}).get("role_id", 0)
-                if role_id:
+                if role_id and (member.id, role_id) not in new_role_pairs:
                     roles_to_remove.add((member, role_id))
 
         for member, rid in roles_to_remove:
@@ -160,7 +165,7 @@ class ElitesCog(IrisCog):
             assigned_count += 1
 
             role = guild.get_role(role_id) if role_id else None
-            if member and role:
+            if member and role and role not in member.roles:
                 try:
                     await member.add_roles(role)
                 except discord.Forbidden:

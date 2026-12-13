@@ -9,6 +9,11 @@
         "name": "GodGamer",
         "color": "0xFFD700"
     },
+    "variety": {
+        "role_id": 0,
+        "name": "VarietyGamer",
+        "color": "0xE67E22"
+    },
     "streamer": {
         "role_id": 0,
         "name": "Sharing is Caring",

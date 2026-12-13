@@ -14,7 +14,8 @@ class ElitesRepository(BaseRepository):
                        COALESCE(SUM(spotify_minutes), 0) AS spotify,
                        COALESCE(SUM(game_minutes), 0) AS gamer_total,
                        COALESCE(SUM(stream_minutes), 0) AS streamer,
-                       COALESCE(SUM(media_count), 0) AS media
+                       COALESCE(SUM(media_count), 0) AS media,
+                       COALESCE(SUM(points), 0) AS total_points
                 FROM daily_stats
                 WHERE guild_id = $1 AND date >= $2 AND date <= $3
                 GROUP BY user_id
@@ -24,9 +25,11 @@ class ElitesRepository(BaseRepository):
                 end_date,
             )
             variety = await conn.fetch(
-                "SELECT user_id, COUNT(DISTINCT game_name) as variety FROM daily_game_stats "
+                "SELECT user_id, COUNT(DISTINCT game_name) as variety, SUM(minutes) as total_mins "
+                "FROM daily_game_stats "
                 "WHERE guild_id = $1 AND date >= $2 AND date <= $3 AND minutes >= $4 "
-                "GROUP BY user_id ORDER BY variety DESC LIMIT 50",
+                "GROUP BY user_id HAVING COUNT(DISTINCT game_name) > 0 "
+                "ORDER BY variety DESC, total_mins DESC, user_id ASC LIMIT 50",
                 guild_id,
                 start_date,
                 end_date,
@@ -34,12 +37,13 @@ class ElitesRepository(BaseRepository):
             )
 
         def _top_by(metric: str) -> list[tuple[int, float | int]]:
+            eligible = [r for r in daily_rows if (r[metric] or 0) > 0]
             ranked = sorted(
-                ((r["user_id"], r[metric]) for r in daily_rows),
-                key=lambda item: item[1],
+                eligible,
+                key=lambda r: (r[metric], r["total_points"], -r["user_id"]),
                 reverse=True,
             )
-            return ranked[:50]
+            return [(r["user_id"], r[metric]) for r in ranked[:50]]
 
         return {
             "spotify": _top_by("spotify"),

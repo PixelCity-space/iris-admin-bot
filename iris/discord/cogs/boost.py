@@ -21,14 +21,31 @@ class BoostCog(commands.Cog):
 
     async def _send_deduped_boost(self, member: discord.Member) -> None:
         now = time.monotonic()
+        stale = [k for k, ts in self._recent_boosts.items() if (now - ts) >= 15.0]
+        for k in stale:
+            self._recent_boosts.pop(k, None)
+
         key = (member.guild.id, member.id)
-        last = self._recent_boosts.get(key)
-        if last is not None and (now - last) < 15.0:
+        if key in self._recent_boosts:
             log.debug(f"Deduped duplicate boost event for {member.display_name} ({member.id}) in {member.guild.name}")
             return
         self._recent_boosts[key] = now
         log.info(f"Boost detected: {member.display_name} ({member.id}) in {member.guild.name}")
         await self.handle_boost(member)
+
+    @staticmethod
+    async def _resolve_guild_member(message: discord.Message) -> discord.Member | None:
+        author = message.author
+        if getattr(author, "guild", None) == message.guild and hasattr(author, "roles"):
+            return author
+        member = message.guild.get_member(author.id)
+        if member is not None:
+            return member
+        try:
+            return await message.guild.fetch_member(author.id)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
+            log.warning(f"Could not resolve boost message author {author.id} in {message.guild.name}: {e}")
+            return None
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member):
@@ -39,10 +56,13 @@ class BoostCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if not message.guild or not isinstance(message.author, discord.Member) or message.author.bot:
+        if not message.guild or getattr(message.author, "bot", False):
             return
-        if message.type in _BOOST_MSG_TYPES:
-            await self._send_deduped_boost(message.author)
+        if message.type not in _BOOST_MSG_TYPES:
+            return
+        member = await self._resolve_guild_member(message)
+        if member is not None and not member.bot:
+            await self._send_deduped_boost(member)
 
     async def handle_boost(self, member: discord.Member):
         session = getattr(self.bot, "http_session", None)

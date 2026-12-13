@@ -199,6 +199,7 @@ async def ensure_schema(conn) -> None:
     # Performance indexes covering guild-scoped analytics, leaderboards, exports, and inactivity checks.
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_guild_points ON user_activity(guild_id, points_total DESC)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_guild_last_active ON user_activity(guild_id, last_active)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_returned ON user_activity(guild_id) WHERE returned_at IS NOT NULL")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_stats_guild_date ON daily_stats(guild_id, date)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_game_stats_guild_date ON daily_game_stats(guild_id, date)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_sessions_guild_start ON voice_sessions(guild_id, start_time)")

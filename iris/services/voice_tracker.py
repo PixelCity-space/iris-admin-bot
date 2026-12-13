@@ -181,7 +181,7 @@ class VoiceTracker:
                         stream_name=stream_name,
                         is_qualified=is_qual,
                     )
-                elif tier > 0:
+                elif ActivityProcessor.is_active_voice(linked_accounts):
                     active_channel = self._get_active_voice_channel(linked_accounts, m.voice.channel)
                     await self._start_tracking(
                         session_key,
@@ -217,7 +217,7 @@ class VoiceTracker:
                         prev.is_qualified if prev else False,
                     )
 
-    async def _sync_channel_qualification(
+    async def _sync_channel_members(
         self,
         guild: discord.Guild,
         channel: discord.abc.GuildChannel,
@@ -232,8 +232,15 @@ class VoiceTracker:
             if prev_sess is None:
                 continue
 
+            linked = InactivityService.get_linked_accounts(guild, m_main_id, other)
+            m_new_tier, m_new_stream, m_new_sname = ActivityProcessor.get_best_tier(linked)
             m_new_qual = ActivityProcessor.is_qualified(other)
-            if m_new_qual == prev_sess.is_qualified:
+            if (
+                m_new_tier == prev_sess.multiplier
+                and m_new_stream == prev_sess.is_streaming
+                and m_new_sname == prev_sess.stream_name
+                and m_new_qual == prev_sess.is_qualified
+            ):
                 continue
 
             m_now = utc_now()
@@ -254,9 +261,9 @@ class VoiceTracker:
                 guild.id,
                 channel.id,
                 m_now,
-                prev_sess.multiplier,
-                prev_sess.is_streaming,
-                prev_sess.stream_name,
+                m_new_tier,
+                m_new_stream,
+                m_new_sname,
                 m_new_qual,
             )
 
@@ -269,6 +276,7 @@ class VoiceTracker:
         session_key = (guild.id, main_id)
         now = utc_now()
         linked_accounts = InactivityService.get_linked_accounts(guild, main_id, member)
+        active_now = ActivityProcessor.is_active_voice(linked_accounts)
         new_tier, is_streaming, stream_name = ActivityProcessor.get_best_tier(linked_accounts)
 
         prev_sess = self.active_sessions.get(session_key)
@@ -278,10 +286,11 @@ class VoiceTracker:
         if prev_sess is not None:
             state_changed = (
                 new_tier != prev_sess.multiplier
+                or is_streaming != prev_sess.is_streaming
                 or stream_name != prev_sess.stream_name
                 or new_qual != prev_sess.is_qualified
             )
-            if state_changed or channel_changed:
+            if not active_now or state_changed or channel_changed:
                 await self.finalize_session(
                     main_id,
                     guild,
@@ -293,7 +302,7 @@ class VoiceTracker:
                     prev_sess.is_qualified,
                     member_for_award=member,
                 )
-                if new_tier == 0:
+                if not active_now:
                     self.active_sessions.pop(session_key, None)
                 else:
                     active_channel = self._get_active_voice_channel(linked_accounts, after.channel)
@@ -308,7 +317,7 @@ class VoiceTracker:
                         stream_name,
                         new_qual,
                     )
-        elif new_tier > 0:
+        elif active_now:
             active_channel = self._get_active_voice_channel(linked_accounts, after.channel)
             await self._start_tracking(
                 session_key,
@@ -331,4 +340,4 @@ class VoiceTracker:
             affected_channels.append(after.channel)
 
         for channel in affected_channels:
-            await self._sync_channel_qualification(guild, channel, member.id)
+            await self._sync_channel_members(guild, channel, member.id)

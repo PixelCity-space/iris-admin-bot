@@ -8,13 +8,16 @@ from iris.utils import to_naive_utc, utc_now, utc_today
 
 
 class ActivityRepository(BaseRepository):
-    async def update_activity(self, user_id: int, guild_id: int) -> None:
+    async def update_activity(self, user_id: int, guild_id: int, joined_at=None) -> None:
         now = to_naive_utc(utc_now())
+        joined = to_naive_utc(joined_at)
         async with self.pool.acquire() as conn:
             await conn.execute("""
-                INSERT INTO user_activity (user_id, guild_id, last_active) VALUES ($1, $2, $3)
-                ON CONFLICT(user_id, guild_id) DO UPDATE SET last_active = EXCLUDED.last_active
-            """, user_id, guild_id, now)
+                INSERT INTO user_activity (user_id, guild_id, last_active, joined_at) VALUES ($1, $2, $3, $4)
+                ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                    last_active = EXCLUDED.last_active,
+                    joined_at = COALESCE(user_activity.joined_at, EXCLUDED.joined_at)
+            """, user_id, guild_id, now, joined)
 
     async def ensure_users_exist(self, guild_id: int, records: list[tuple[int, datetime.datetime | None]]) -> None:
         if not records:
@@ -229,14 +232,6 @@ class ActivityRepository(BaseRepository):
                 guild_id,
             )
 
-    async def update_join_date(self, user_id: int, guild_id: int, joined_at) -> None:
-        joined_at = to_naive_utc(joined_at)
-        async with self.pool.acquire() as conn:
-            await conn.execute("""
-                UPDATE user_activity SET joined_at = $1
-                WHERE user_id = $2 AND guild_id = $3
-            """, joined_at, user_id, guild_id)
-
     async def get_user_rank(
         self,
         user_id: int,
@@ -318,7 +313,7 @@ class ActivityRepository(BaseRepository):
         async with self.pool.acquire() as conn:
             rows = await conn.fetch("""
                 SELECT user_id, last_active, returned_at FROM user_activity
-                WHERE guild_id = $1 AND last_active < $2
+                WHERE guild_id = $1 AND (last_active < $2 OR returned_at IS NOT NULL)
             """, guild_id, cutoff)
             return {r["user_id"]: dict(r) for r in rows}
 

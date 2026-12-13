@@ -1,5 +1,8 @@
 """Thin Discord event listener cog routing activity, voice, presence, and scheduled maintenance."""
 
+from collections import OrderedDict
+import datetime
+
 import discord
 from discord.ext import commands, tasks
 
@@ -16,6 +19,49 @@ class EventsCog(commands.Cog):
         self.tracker = bot.tracker
         self.voice_tracker = bot.voice_tracker
         self.inactivity = bot.inactivity
+        self._reaction_last_awarded: dict[tuple[int, int], datetime.datetime] = {}
+        self._awarded_reaction_messages: OrderedDict[tuple[int, int, int], None] = OrderedDict()
+        self._last_message_by_user: OrderedDict[tuple[int, int], tuple[str, datetime.datetime]] = OrderedDict()
+
+    def _should_award_reaction(
+        self, guild_id: int, main_id: int, message_id: int, now: datetime.datetime
+    ) -> bool:
+        msg_key = (guild_id, main_id, message_id)
+        if msg_key in self._awarded_reaction_messages:
+            return False
+
+        cooldown = Config.REACTION_COOLDOWN_SECONDS
+        user_key = (guild_id, main_id)
+        last_ts = self._reaction_last_awarded.get(user_key)
+        if cooldown > 0 and last_ts is not None and (now - last_ts).total_seconds() < cooldown:
+            return False
+
+        self._reaction_last_awarded[user_key] = now
+        self._awarded_reaction_messages[msg_key] = None
+        while len(self._awarded_reaction_messages) > 5000:
+            self._awarded_reaction_messages.popitem(last=False)
+        return True
+
+    def _is_duplicate_message(
+        self, guild_id: int, main_id: int, content: str, has_media: bool, now: datetime.datetime
+    ) -> bool:
+        if has_media:
+            return False
+        normalized = " ".join((content or "").split()).lower()
+        if not normalized:
+            return False
+
+        window = Config.MESSAGE_DUPLICATE_WINDOW_SECONDS
+        user_key = (guild_id, main_id)
+        prev = self._last_message_by_user.get(user_key)
+        if window > 0 and prev is not None and prev[0] == normalized and (now - prev[1]).total_seconds() < window:
+            return True
+
+        self._last_message_by_user[user_key] = (normalized, now)
+        self._last_message_by_user.move_to_end(user_key)
+        while len(self._last_message_by_user) > 5000:
+            self._last_message_by_user.popitem(last=False)
+        return False
 
     def cog_load(self):
         if not self.check_inactivity_task.is_running():
@@ -58,9 +104,12 @@ class EventsCog(commands.Cog):
             return
 
         try:
-            points = ActivityProcessor.calculate_message_points(message.content)
             has_media = ActivityProcessor.is_media(message)
             main_id = Config.get_main_id(message.author.id)
+            if self._is_duplicate_message(message.guild.id, main_id, message.content, has_media, utc_now()):
+                return
+
+            points = ActivityProcessor.calculate_message_points(message.content)
 
             await self.db.activity.record_message_activity(
                 main_id,
@@ -90,9 +139,7 @@ class EventsCog(commands.Cog):
         try:
             main_id = Config.get_main_id(member.id)
             await self.db.activity.log_membership_event(main_id, member.guild.id, "JOIN", member.joined_at)
-            await self.db.activity.update_activity(main_id, member.guild.id)
-            if member.joined_at:
-                await self.db.activity.update_join_date(main_id, member.guild.id, member.joined_at)
+            await self.db.activity.update_activity(main_id, member.guild.id, joined_at=member.joined_at)
 
             session = getattr(self.bot, "http_session", None)
             await NotificationService.send_notification(member, Config.WELCOME, session=session)
@@ -139,6 +186,9 @@ class EventsCog(commands.Cog):
             return
 
         main_id = Config.get_main_id(member.id)
+        if not self._should_award_reaction(guild.id, main_id, payload.message_id, utc_now()):
+            return
+
         await self.db.activity.record_reaction_activity(
             main_id,
             guild.id,

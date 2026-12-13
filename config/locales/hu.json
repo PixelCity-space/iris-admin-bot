@@ -6,7 +6,7 @@
     "LB_EMPTY": "*Nincs elég adat az időszakhoz... Legyél te az első!*",
     "LB_UNKNOWN_USER": "Ismeretlen ({id})",
     "LB_POINTS": "pont",
-    "LB_FOOTER_POINTS": "Üzi 1+ (Hossz/10) | Reakció 5 | Media +3 | Voice 1-2/perc | Stream +2/perc",
+    "LB_FOOTER_POINTS": "Üzi 1+ (max 6) | Reakció 2 | Média +3 | Voice 1-2/perc (2+ fő) | Stream +2 / Videó +1",
     "BTN_WEEKLY": "Heti",
     "BTN_MONTHLY": "Havi",
     "BTN_ALLTIME": "Összesített",

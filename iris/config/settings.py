@@ -110,13 +110,15 @@ class Config:
 
         scoring = activity_data.get("scoring", {})
         cls.POINTS_MESSAGE_BASE = scoring.get("points_message_base", 1)
-        cls.POINTS_MESSAGE_SCALE = scoring.get("points_message_scale", 10)
-        cls.POINTS_MESSAGE_MAX = scoring.get("points_message_max", 100)
-        cls.POINTS_REACTION = scoring.get("points_reaction", 5)
+        cls.POINTS_MESSAGE_SCALE = scoring.get("points_message_scale", 50)
+        cls.POINTS_MESSAGE_MAX = scoring.get("points_message_max", 5)
+        cls.MESSAGE_DUPLICATE_WINDOW_SECONDS = scoring.get("message_duplicate_window_seconds", 300)
+        cls.POINTS_REACTION = scoring.get("points_reaction", 2)
+        cls.REACTION_COOLDOWN_SECONDS = scoring.get("reaction_cooldown_seconds", 15)
         cls.POINTS_VOICE = scoring.get("points_voice_per_min", 2)
         cls.POINTS_STREAM_BONUS = scoring.get("points_voice_streaming_bonus", 2)
         cls.POINTS_VIDEO_BONUS = scoring.get("points_voice_video_bonus", 1)
-        cls.POINTS_MEDIA_BONUS = scoring.get("points_media_bonus", 5)
+        cls.POINTS_MEDIA_BONUS = scoring.get("points_media_bonus", 3)
 
         cls.ELITE_ROLES = elites_data if isinstance(elites_data, dict) else {}
 

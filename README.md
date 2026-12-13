@@ -1,36 +1,135 @@
-# Iris Bot - Server Activity Tracker
+# Iris
 
-Iris is a modular Discord activity tracker, analytics, and community engagement bot backed by PostgreSQL (`asyncpg`).
+A high-signal Discord community analytics, engagement, and server automation bot built with `discord.py`, `asyncpg`, Pillow, and Matplotlib.
 
-## Features
+Iris tracks real server activity without cluttering channels. Leaderboards, member profiles, charts, Elite standings, and structured server diagnostics live behind ephemeral Discord Components V2 cards, while role lifecycles, game tracking, welcome cards, and PostgreSQL audit archiving run quietly in the background.
 
-- **Tracking & Points:** Scores messages, reactions, shared media, voice activity (with mute/deafen/AFK/stream/video awareness), and auto-awards Basic Member roles.
-- **Games & Player Roles:** Real-time presence tracking for games and Spotify listening, franchise mapping, and automatic Player role assignment/cleanup.
-- **Weekly Elites & GOAT:** Automated Monday awards across SpotiViber, GodGamer (Hardcore & Variety), Sharing is Caring, and MemeLord, plus Hall of Fame (GOAT) progression.
-- **Profiles & Leaderboards:** `/top` and `/me` interactive LayoutViews with 7-day PNG activity charts.
-- **Linked Accounts:** Aggregates activity and roles across main and alt accounts via `/link-alt`.
-- **Welcome / Leave / Boost Cards:** Customizable PNG cards or Discord embeds on member join, leave, and server boost.
-- **Reaction & Button Roles:** Persistent role selection menus configured in `config/reaction_roles.json`.
-- **Server Analytics & Reports:** `/server-analysis` heatmaps and bar charts plus downloadable `.txt` reports (`/status-report`, `/game-details`, `/stream-history`, `/membership-logs`, `/game-role-report`).
-- **Audit Logging & Message Archive:** Detailed guild event logs and historical PostgreSQL message archiving.
-- **Localization:** English and Hungarian translations in `config/locales/`.
+---
 
-## Setup
+## Core Capabilities
 
-1. Install Python 3.11 or newer.
-2. Install dependencies: `pip install -e .` (or `pip install .`).
-3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DATABASE_URL`.
-4. Configure roles, channels, and features in `config/*.json` (`bot.json`, `activity.json`, `elites.json`, `notifications.json`, `reaction_roles.json`, `logging.json`, `emojis.json`).
-5. Run the bot via `python main.py` or `python -m iris`.
+- **Multi-Dimensional Activity Engine**: Scores messages, media attachments and embeds, reactions, voice participation tiers (active voice, muted, deafened, streaming, camera), Spotify listening, and bidirectional voice overlaps (`voice_overlaps`).
+- **Unified Alt-to-Main Identity**: Maps secondary Discord accounts to a single main identity in `config/bot.json`, merging points, playtime, inactivity timers, ranks, and game roles cleanly.
+- **Silent Weekly Elites & GOAT Progression**: Every Monday, `ElitesCog` computes top performers across five categories (`spotify`, `gamer_total`, `gamer_variety`, `streamer`, `media`), rotates weekly Elite roles, and promotes multi-time winners to the Hall of Fame role with zero channel spam.
+- **Automated Role Pipelines**:
+  - Tracked game-presence role assignment and automatic cleanup after configurable inactivity (`default_games`).
+  - Stage 1 / Stage 2 inactivity and return-grace role transitions (`InactivityService`).
+  - Basic Member role awards once qualified voice minutes pass the configured threshold.
+  - Persistent reaction and button role panels (`config/reaction_roles.json`).
+- **Custom Welcome, Leave & Boost Cards**: Renders 1100x500 PNG member cards in memory with Pillow (rounded avatars, dynamic ring colors, auto-fitted Roboto typography, local or remote backgrounds), with embed and plain-text fallback support.
+- **Audit Forwarding & PostgreSQL Archive**: Logs deletes (with archive fallback for uncached messages), edits, member events, bans/unbans, role/channel/emoji mutations, voice switches, and slash command usage, backed by throttled historical backfill and configurable retention pruning.
+- **Ephemeral Analytics & One-Click JSON Export**: Interactive Components V2 views (`/top`, `/me`, `/elites`), off-loop Matplotlib visualizations (`/server-analysis`), and an owner-only single-file JSON snapshot exporter (`/export`).
+
+---
+
+## Commands
+
+All user-facing slash commands respond ephemerally to keep channels clean. Owner commands require both Discord Administrator permissions and a live bot/guild owner check.
+
+### Public Commands
+
+| Command | Description |
+| :--- | :--- |
+| `/top [timeframe]` | Interactive ephemeral Top 10 leaderboard (`weekly`, `monthly`, `alltime`) with tab buttons and quick jump to `/me`. |
+| `/me` | Personal profile card showing rank, weighted points, voice/Spotify stats, favorite emoji/channel, voice partner, top games, and a 7-day activity chart. |
+| `/elites` | Two-tab Components V2 card displaying live weekly category leaders, personal progress, and the sorted Top 10 GOAT Hall of Fame leaderboard. |
+| `/server-analysis <type> <timeframe>` | Renders peak activity heatmaps (7x24), voice usage bars, average session duration bars, or top text channel charts. |
+
+### Owner Commands
+
+| Command | Description |
+| :--- | :--- |
+| `/export [section] [days]` | Exports structured server diagnostics (`all`, `server`, `members`, `games`, `logs`) as an attached JSON file with an inline summary embed. |
+| `/sync [mode]` | Synchronizes the application command tree (`guild`, `copy`, `global`). |
+| `!sync_iris [mode]` | Prefix fallback for tree sync (restricted to the configured admin channel). |
+| `!clear_commands_iris` | Clears global and guild slash commands from Discord (restricted to the configured admin channel). |
+
+---
 
 ## Architecture
 
-- `main.py` / `iris/__main__.py` — Thin entry points.
-- `iris/bot.py` — `IrisBot` lifecycle, shared HTTP session, and extension loader.
-- `iris/config/` — Configuration (`settings.py`), logging (`logging.py`), and i18n (`i18n.py`).
-- `iris/db/` — `DBManager` facade, schema setup, and domain repositories.
-- `iris/services/` — Business logic (`activity.py`, `game_tracker.py`, `voice_tracker.py`, `inactivity.py`, `stats.py`, `notifications.py`).
-- `iris/rendering/` — Off-thread PIL cards (`cards.py`) and Matplotlib charts (`charts.py`).
-- `iris/ui/` — Discord `LayoutView`s, modals, icons, and help builder.
-- `iris/discord/` — Permission checks and feature cogs under `iris/discord/cogs/` (including `archive.py`, `logging.py`, `events.py`, etc.).
-- `config/` & `assets/` — Modular domain configs (`*.json`), `locales/*.json`, fonts, and images.
+Iris separates Discord gateway adapters, async business services, rendering pipelines, and PostgreSQL repositories into distinct layers:
+
+```text
+iris-v1/
+|-- main.py                          # Entry point
+|-- pyproject.toml                   # Package metadata, dependencies, Ruff & Pytest config
+|-- config/                          # Modular domain configs and i18n locales
+|   |-- bot.json                     # Channels, roles, UI defaults, tracked games, alt mappings
+|   |-- activity.json                # Scoring weights and inactivity/elite thresholds
+|   |-- elites.json                  # Elite category role IDs, names, and colors
+|   |-- emojis.json                  # Custom Discord emoji overrides mapped by Icons
+|   |-- logging.json                 # Audit channels, event toggles, archive & sync policy
+|   |-- notifications.json           # Welcome, leave, and boost card/embed templates
+|   |-- reaction_roles.json          # Button and reaction role panel definitions
+|   `-- locales/                     # Symmetric hu.json and en.json translations
+|-- assets/
+|   |-- fonts/                       # Bundled Roboto Regular & Bold TTF fonts
+|   `-- images/                      # Local notification card backgrounds (boost_bg.png)
+`-- iris/
+    |-- bot.py                       # IrisBot lifecycle, cog loader, HTTP session, global error hook
+    |-- config/                      # Settings loader, rotating file logger, i18n registry
+    |-- db/                          # asyncpg pool manager, schema/indexes, domain repositories
+    |-- discord/cogs/                # Thin cogs: admin, archive, boost, elites, events, logging, presence, reaction_roles, reports, stats
+    |-- services/                    # Pure domain logic: activity, exporter, game_tracker, inactivity, notifications, stats, voice_tracker
+    |-- rendering/                   # In-memory Pillow card composer & OO Matplotlib chart generator
+    |-- ui/                          # Emoji registry & Components V2 LayoutViews
+    `-- utils/                       # UTC normalization, hex color parsing, and in-memory attachments
+```
+
+---
+
+## Setup & Deployment
+
+### Prerequisites
+
+- Python **3.11+**
+- **PostgreSQL** instance
+- Discord Bot Application with all three **Privileged Gateway Intents** enabled in the Discord Developer Portal:
+  - **Presence Intent**
+  - **Server Members Intent**
+  - **Message Content Intent**
+
+### Installation
+
+```bash
+git clone https://github.com/PixelCity-space/IRIS-admin-discord-bot-v1.git
+cd IRIS-admin-discord-bot-v1
+pip install -e .
+```
+
+### Environment Variables
+
+Create a `.env` file in the project root (see `.env.example`):
+
+```env
+DISCORD_TOKEN=your_discord_bot_token_here
+DATABASE_URL=postgresql://user:password@localhost:5432/iris
+```
+
+### Configuration
+
+All runtime behavior lives inside `config/`:
+
+- `config/bot.json`: guild/admin/AFK channel IDs, Stage 1/2 & Basic Member roles, `user_mapping` (alt ID to main ID), and `ui.default_games` (substring to role suffix).
+- `config/activity.json`: message/reaction/voice/stream/media scoring multipliers and day/minute thresholds.
+- `config/elites.json`: role IDs and colors for the 5 weekly categories and Hall of Fame.
+- `config/notifications.json`: shared `notification_defaults` plus `welcome`, `leave`, and `boost` card layouts.
+- `config/logging.json`: global/per-event log channels, bot filtering, and archive retention/backfill cadence.
+- `config/reaction_roles.json`: reaction and button role panels.
+- `config/emojis.json`: optional custom emoji strings overriding Unicode defaults.
+
+### Running
+
+```bash
+python main.py
+```
+
+Tables and PostgreSQL performance indexes are created automatically on startup. Once the bot is online, run `!sync_iris guild` in the configured admin channel to register slash commands on your server.
+
+### Development Checks
+
+```bash
+ruff check .
+pytest -v
+```
