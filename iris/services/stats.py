@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from iris.config import Config
 from iris.config.logging import log
 from iris.services.voice_rules import VoiceSession
-from iris.utils import ensure_utc, utc_now, utc_today
+from iris.utils import ensure_utc, utc_now
 
 _RANK_CACHE_TTL_SECONDS = 30.0
 _RANK_CACHE_MAX = 512
@@ -80,33 +80,7 @@ class StatsEngine:
     def _apply_pending_activity(self, guild_id: int, days: int | None, data: dict[int, dict]) -> None:
         if self.bot is None:
             return
-        tracker = self.bot.activity_tracker
-        if days is None:
-            pending_iter = tracker._pending_user_updates.values()
-            for uid, gid, _ts, _joined, msg_inc, rx_inc, media_inc, pts_inc in pending_iter:
-                if gid != guild_id:
-                    continue
-                bucket = data.setdefault(
-                    uid,
-                    {"messages": 0, "reactions": 0, "voice": 0.0, "points": 0.0, "stream": 0.0, "media": 0},
-                )
-                bucket["messages"] += msg_inc
-                bucket["reactions"] += rx_inc
-                bucket["media"] = bucket.get("media", 0) + media_inc
-                bucket["points"] += pts_inc
-        else:
-            cutoff = utc_today() - datetime.timedelta(days=days)
-            for uid, gid, _cid, d_date, msg_inc, rx_inc, media_inc, pts_inc in tracker._pending_daily_updates.values():
-                if gid != guild_id or d_date < cutoff:
-                    continue
-                bucket = data.setdefault(
-                    uid,
-                    {"messages": 0, "reactions": 0, "voice": 0.0, "points": 0.0, "stream": 0.0, "media": 0},
-                )
-                bucket["messages"] += msg_inc
-                bucket["reactions"] += rx_inc
-                bucket["media"] = bucket.get("media", 0) + media_inc
-                bucket["points"] += pts_inc
+        self.bot.activity_tracker.buffer.apply_to_leaderboard_data(guild_id, days, data)
 
     def _get_cached_rank(self, guild_id: int, user_id: int, days: int | None) -> int | None:
         key = (guild_id, user_id, days, self._get_activity_epoch(guild_id))

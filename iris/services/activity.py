@@ -1,71 +1,22 @@
-"""Message activity scoring, media detection, anti-spam deduplication, and reaction tracking."""
+"""Stateful message/reaction activity tracker, anti-spam caches, and author resolution."""
 
 import asyncio
 import datetime
 import hashlib
-import re
 import time
 from collections import OrderedDict
 
 import discord
 
 from iris.config import Config, log
-from iris.utils import utc_now, utc_today
+from iris.services.activity_buffer import ActivityBuffer
+from iris.services.activity_rules import ActivityProcessor
+from iris.utils import utc_now
 
 _MISSING_MSG_TTL_SECONDS = 60.0
 _MISSING_MSG_CACHE_MAX = 2000
-_LIVE_ACTIVITY_BATCH_SIZE = 25
-_MAX_PENDING_ACTIVITY_EVENTS = 5000
 
-
-class ActivityProcessor:
-    """Calculates message activity points and detects media content."""
-
-    _compiled_patterns_src: tuple[str, ...] = ()
-    _compiled_patterns: list[re.Pattern] = []
-    _repeat_char_re: re.Pattern = re.compile(r"(.)\1{2,}")
-
-    @classmethod
-    def _get_media_patterns(cls) -> list[re.Pattern]:
-        current = tuple(Config.MEDIA_PATTERNS)
-        if current != cls._compiled_patterns_src:
-            cls._compiled_patterns = [re.compile(p, re.IGNORECASE) for p in current]
-            cls._compiled_patterns_src = current
-        return cls._compiled_patterns
-
-    @classmethod
-    def _effective_message_text(cls, content: str, normalized_content: str | None = None) -> str:
-        normalized = normalized_content if normalized_content is not None else " ".join((content or "").split())
-        if not normalized:
-            return ""
-        collapsed_chars = cls._repeat_char_re.sub(r"\1\1\1", normalized)
-        unique_words = dict.fromkeys(w.lower() for w in collapsed_chars.split())
-        return " ".join(unique_words)
-
-    @classmethod
-    def calculate_message_points(cls, content: str, normalized_content: str | None = None) -> float:
-        score = Config.POINTS_MESSAGE_BASE
-        effective = cls._effective_message_text(content, normalized_content=normalized_content)
-        length_bonus = len(effective) / Config.POINTS_MESSAGE_SCALE
-        score += min(length_bonus, Config.POINTS_MESSAGE_MAX)
-        return score
-
-    @classmethod
-    def contains_media(cls, content: str) -> bool:
-        if not content:
-            return False
-        lower = content.lower()
-        if "http://" not in lower and "https://" not in lower:
-            return False
-        return any(pattern.search(content) for pattern in cls._get_media_patterns())
-
-    @classmethod
-    def is_media(cls, message: discord.Message | None) -> bool:
-        if not message:
-            return False
-        if message.attachments:
-            return True
-        return cls.contains_media(message.content)
+__all__ = ["ActivityBuffer", "ActivityProcessor", "ActivityTracker"]
 
 
 class ActivityTracker:
@@ -73,177 +24,33 @@ class ActivityTracker:
 
     def __init__(self, bot):
         self.bot = bot
+        self.buffer = ActivityBuffer(lambda: self.bot.db)
         self._reaction_last_awarded: OrderedDict[tuple[int, int], datetime.datetime] = OrderedDict()
         self._awarded_reaction_messages: OrderedDict[tuple[int, int, int], None] = OrderedDict()
         self._last_message_by_user: OrderedDict[tuple[int, int], tuple[bytes, datetime.datetime]] = OrderedDict()
         self._msg_author_cache: OrderedDict[int, tuple[int, bool]] = OrderedDict()
         self._missing_msg_cache: OrderedDict[int, float] = OrderedDict()
         self._inflight_author_lookups: dict[int, asyncio.Task] = {}
-        self.buffering_enabled: bool = False
-        self._pending_user_updates: dict[tuple[int, int], list] = {}
-        self._pending_daily_updates: dict[tuple[int, int, int, datetime.date], list] = {}
-        self._pending_reaction_logs: list[tuple[int, int, int, int, int, str, datetime.datetime]] = []
-        self._pending_event_count: int = 0
-        self._flush_lock = asyncio.Lock()
-        self._flush_task: asyncio.Task | None = None
+
+    @property
+    def buffering_enabled(self) -> bool:
+        return self.buffer.enabled
+
+    @buffering_enabled.setter
+    def buffering_enabled(self, value: bool) -> None:
+        self.buffer.enabled = value
 
     @property
     def has_pending_activity(self) -> bool:
-        return bool(self._pending_user_updates or self._pending_daily_updates or self._pending_reaction_logs)
+        return self.buffer.has_pending
 
     @staticmethod
     def _log_flush_task_error(task: asyncio.Task) -> None:
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc is not None:
-            log.error(f"Unhandled error in activity flush task: {exc}", exc_info=exc)
-
-    def _enqueue_activity(
-        self,
-        *,
-        user_id: int,
-        guild_id: int,
-        channel_id: int,
-        now: datetime.datetime,
-        joined_at: datetime.datetime | None,
-        msg_inc: int = 0,
-        rx_inc: int = 0,
-        media_inc: int = 0,
-        points_inc: float = 0.0,
-    ) -> None:
-        u_key = (user_id, guild_id)
-        u_entry = self._pending_user_updates.get(u_key)
-        if u_entry is None:
-            self._pending_user_updates[u_key] = [
-                user_id, guild_id, now, joined_at, msg_inc, rx_inc, media_inc, points_inc
-            ]
-        else:
-            if now > u_entry[2]:
-                u_entry[2] = now
-            if u_entry[3] is None and joined_at is not None:
-                u_entry[3] = joined_at
-            u_entry[4] += msg_inc
-            u_entry[5] += rx_inc
-            u_entry[6] += media_inc
-            u_entry[7] += points_inc
-
-        d_key = (user_id, guild_id, channel_id, utc_today())
-        d_entry = self._pending_daily_updates.get(d_key)
-        if d_entry is None:
-            self._pending_daily_updates[d_key] = [
-                user_id, guild_id, channel_id, d_key[3], msg_inc, rx_inc, media_inc, points_inc
-            ]
-        else:
-            d_entry[4] += msg_inc
-            d_entry[5] += rx_inc
-            d_entry[6] += media_inc
-            d_entry[7] += points_inc
-
-        self._pending_event_count += 1
-        if self._pending_event_count >= _LIVE_ACTIVITY_BATCH_SIZE and (
-            self._flush_task is None or self._flush_task.done()
-        ):
-            self._flush_task = asyncio.create_task(self.flush_pending_activity())
-            self._flush_task.add_done_callback(self._log_flush_task_error)
-
-    def _enqueue_reaction_log(
-        self,
-        user_id: int,
-        target_user_id: int,
-        guild_id: int,
-        channel_id: int,
-        message_id: int,
-        emoji: str,
-        timestamp: datetime.datetime,
-    ) -> None:
-        self._pending_reaction_logs.append(
-            (user_id, target_user_id, guild_id, channel_id, message_id, emoji, timestamp)
-        )
-        self._pending_event_count += 1
-        if self._pending_event_count >= _LIVE_ACTIVITY_BATCH_SIZE and (
-            self._flush_task is None or self._flush_task.done()
-        ):
-            self._flush_task = asyncio.create_task(self.flush_pending_activity())
-            self._flush_task.add_done_callback(self._log_flush_task_error)
+        ActivityBuffer.log_flush_task_error(task)
 
     async def flush_pending_activity(self) -> None:
-        """Flush coalesced message, reaction, and interaction increments to PostgreSQL."""
-        async with self._flush_lock:
-            if not self.has_pending_activity:
-                self._pending_event_count = 0
-                return
-            user_batch = {k: list(v) for k, v in self._pending_user_updates.items()}
-            daily_batch = {k: list(v) for k, v in self._pending_daily_updates.items()}
-            rx_batch = self._pending_reaction_logs
-            prev_count = self._pending_event_count
-            self._pending_user_updates.clear()
-            self._pending_daily_updates.clear()
-            self._pending_reaction_logs = []
-            self._pending_event_count = 0
-            try:
-                await self.db.activity.flush_activity_batch(
-                    [tuple(v) for v in user_batch.values()],
-                    [tuple(v) for v in daily_batch.values()],
-                    reaction_logs=rx_batch,
-                )
-                log.debug(
-                    f"Flushed {prev_count} buffered activity events "
-                    f"(users={len(user_batch)}, daily={len(daily_batch)}, rx_logs={len(rx_batch)})."
-                )
-            except Exception as e:
-                for k, v in user_batch.items():
-                    cur = self._pending_user_updates.get(k)
-                    if cur is None:
-                        self._pending_user_updates[k] = v
-                    else:
-                        cur[2] = max(cur[2], v[2])
-                        if cur[3] is None:
-                            cur[3] = v[3]
-                        cur[4] += v[4]
-                        cur[5] += v[5]
-                        cur[6] += v[6]
-                        cur[7] += v[7]
-                for daily_key, dv in daily_batch.items():
-                    d_cur = self._pending_daily_updates.get(daily_key)
-                    if d_cur is None:
-                        self._pending_daily_updates[daily_key] = dv
-                    else:
-                        d_cur[4] += dv[4]
-                        d_cur[5] += dv[5]
-                        d_cur[6] += dv[6]
-                        d_cur[7] += dv[7]
-                restored_rx = rx_batch + self._pending_reaction_logs
-                if len(restored_rx) > _MAX_PENDING_ACTIVITY_EVENTS:
-                    dropped_rx = len(restored_rx) - _MAX_PENDING_ACTIVITY_EVENTS
-                    restored_rx = restored_rx[dropped_rx:]
-                    log.error(
-                        f"Reaction history buffer exceeded {_MAX_PENDING_ACTIVITY_EVENTS} after flush failure; "
-                        f"dropped {dropped_rx} oldest reaction logs."
-                    )
-                self._pending_reaction_logs = restored_rx
-                self._pending_event_count += prev_count
-                if len(self._pending_user_updates) > _MAX_PENDING_ACTIVITY_EVENTS:
-                    dropped = len(self._pending_user_updates) - _MAX_PENDING_ACTIVITY_EVENTS
-                    for old_key in list(self._pending_user_updates.keys())[:dropped]:
-                        self._pending_user_updates.pop(old_key, None)
-                    log.error(
-                        f"Activity user buffer exceeded {_MAX_PENDING_ACTIVITY_EVENTS} after flush failure; "
-                        f"dropped {dropped} oldest user increments."
-                    )
-                if len(self._pending_daily_updates) > _MAX_PENDING_ACTIVITY_EVENTS:
-                    dropped_daily = len(self._pending_daily_updates) - _MAX_PENDING_ACTIVITY_EVENTS
-                    for old_daily_key in list(self._pending_daily_updates.keys())[:dropped_daily]:
-                        self._pending_daily_updates.pop(old_daily_key, None)
-                    log.error(
-                        f"Activity daily buffer exceeded {_MAX_PENDING_ACTIVITY_EVENTS} after flush failure; "
-                        f"dropped {dropped_daily} oldest daily increments."
-                    )
-                log.error(
-                    f"Error flushing {prev_count} buffered activity events (re-queued): "
-                    f"{type(e).__name__}: {e}",
-                    exc_info=True,
-                )
+        """Flush buffered activity increments to PostgreSQL."""
+        await self.buffer.flush()
 
     @property
     def db(self):
@@ -386,8 +193,9 @@ class ActivityTracker:
         has_media = ActivityProcessor.is_media(message)
         main_id = Config.get_main_id(message.author.id)
         normalized = " ".join((message.content or "").split())
+        now = utc_now()
         if self.is_duplicate_message(
-            message.guild.id, main_id, message.content, has_media, utc_now(), normalized_content=normalized
+            message.guild.id, main_id, message.content, has_media, now, normalized_content=normalized
         ):
             log.debug(f"Ignored duplicate message msg={message.id} from main={main_id} in guild={message.guild.id}.")
             return
@@ -398,11 +206,11 @@ class ActivityTracker:
         if self.buffering_enabled:
             media_inc = 1 if has_media else 0
             total_points = points + (Config.POINTS_MEDIA_BONUS if has_media else 0)
-            self._enqueue_activity(
+            self.buffer.enqueue_activity(
                 user_id=main_id,
                 guild_id=message.guild.id,
                 channel_id=message.channel.id,
-                now=utc_now(),
+                now=now,
                 joined_at=joined_at,
                 msg_inc=1,
                 media_inc=media_inc,
@@ -449,7 +257,7 @@ class ActivityTracker:
 
         joined_at = getattr(member, "joined_at", None)
         if self.buffering_enabled:
-            self._enqueue_activity(
+            self.buffer.enqueue_activity(
                 user_id=main_id,
                 guild_id=guild.id,
                 channel_id=payload.channel_id,
@@ -478,7 +286,7 @@ class ActivityTracker:
             target_main_id = Config.get_main_id(author_info[0])
             if target_main_id != main_id:
                 if self.buffering_enabled:
-                    self._enqueue_reaction_log(
+                    self.buffer.enqueue_reaction_log(
                         main_id,
                         target_main_id,
                         guild.id,

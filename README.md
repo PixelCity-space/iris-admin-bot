@@ -70,8 +70,8 @@ iris-v1/
     |-- bot.py                       # IrisBot lifecycle, cog loader, HTTP session, global error hook
     |-- config/                      # Settings loader, rotating file logger, i18n registry
     |-- db/                          # asyncpg pool manager, schema/indexes, domain repositories
-    |-- discord/cogs/                # Thin cogs: admin, archive, boost, elites, events, logging, presence, reaction_roles, reports, stats
-    |-- services/                    # Pure domain logic: activity, exporter, game_tracker, inactivity, notifications, stats, voice_tracker
+    |-- discord/cogs/                # Thin cogs: admin, analytics, archive, boost, elites, events, export, logging, presence, reaction_roles, stats
+    |-- services/                    # Pure domain logic: activity, analytics, exporter, game_tracker, inactivity, notifications, stats, voice_tracker
     |-- rendering/                   # In-memory Pillow card composer & OO Matplotlib chart generator
     |-- ui/                          # Emoji registry & Components V2 LayoutViews
     `-- utils/                       # UTC normalization, hex color parsing, and in-memory attachments

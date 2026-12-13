@@ -572,6 +572,9 @@ class FakeBot:
                 return m
         return None
 
+    def get_cog(self, name: str) -> commands.Cog | None:
+        return self.cogs.get(name)
+
     async def change_presence(self, *, activity: discord.Activity) -> None:
         self.presence_history.append(activity)
 

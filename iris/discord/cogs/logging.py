@@ -230,11 +230,21 @@ class LoggingCog(commands.Cog):
 
             archive_msg = None
             if Config.LOGGING.get("archive", {}).get("enabled", False):
-                archive_msg = await self.db.archive.get_and_update_message_content(
-                    payload.message_id,
-                    after_content,
-                    allow_update=lambda m: self._is_archived_author_allowed(m["user_id"], m["is_bot"]),
+                get_cog = getattr(self.bot, "get_cog", None)
+                archive_cog = (
+                    get_cog("ArchiveCog")
+                    if callable(get_cog)
+                    else getattr(self.bot, "cogs", {}).get("ArchiveCog")
                 )
+                resolve_fn = getattr(archive_cog, "resolve_edit_before_snapshot", None)
+                if callable(resolve_fn):
+                    handled, resolved_msg = await resolve_fn(payload.message_id, after_content)
+                    if handled:
+                        archive_msg = resolved_msg
+                    else:
+                        archive_msg = await self.db.archive.get_message(payload.message_id)
+                else:
+                    archive_msg = await self.db.archive.get_message(payload.message_id)
             if not archive_msg:
                 log.debug(f"Skipped edit log for uncached msg {payload.message_id}: not found in archive.")
                 return

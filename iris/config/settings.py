@@ -2,12 +2,12 @@
 
 import json
 import os
-import re
 from typing import Any
 
 from dotenv import load_dotenv
 
 from iris.config.logging import configure_log_level, log
+from iris.config.validation import validate_config
 from iris.utils.formatting import parse_color
 
 load_dotenv(override=True)
@@ -334,75 +334,7 @@ class Config:
 
     @classmethod
     def validate(cls) -> str | None:
-        if not cls.TOKEN:
-            return "DISCORD_TOKEN is missing from .env"
-        if not cls.DATABASE_URL:
-            return "DATABASE_URL is missing from .env"
-        if not isinstance(cls.GUILD_ID, int) or isinstance(cls.GUILD_ID, bool) or cls.GUILD_ID <= 0:
-            return "channels.guild_id must be a positive integer in config/bot.json"
-        s1_ok = cls.STAGE_1_ROLE_ID != 0 or isinstance(cls.ROLE_SYNC.get("stage_1"), dict)
-        s2_ok = cls.STAGE_2_ROLE_ID != 0 or isinstance(cls.ROLE_SYNC.get("stage_2"), dict)
-        if not s1_ok or not s2_ok:
-            return "Role IDs are not set in config/bot.json"
-        if cls.BASIC_MEMBER_THRESHOLD_MINS > 0:
-            basic_ok = cls.BASIC_MEMBER_ROLE_ID != 0 or isinstance(cls.ROLE_SYNC.get("basic_member"), dict)
-            if not basic_ok:
-                return "basic_member_role_id (or role_sync.basic_member) must be set when basic_member_time_threshold_minutes > 0"
-        if cls.POINTS_MESSAGE_SCALE <= 0:
-            return "scoring.points_message_scale must be positive in config/activity.json"
-        if cls.CHECK_INTERVAL_HOURS <= 0:
-            return "thresholds.check_interval_hours must be positive in config/activity.json"
-        if cls.PRESENCE_ROTATION_MINUTES <= 0:
-            return "ui.presence_rotation_minutes must be positive in config/bot.json"
-        if cls.LEADERBOARD_LIMIT <= 0 or cls.REPORT_LOG_LIMIT <= 0:
-            return "ui.leaderboard_limit and ui.report_log_limit must be positive in config/bot.json"
-
-        valid_presence = {"stats", "elites", "games", "sassy"}
-        for cat in cls.PRESENCE_ROTATION:
-            if cat not in valid_presence:
-                return f"Invalid ui.presence_rotation entry {cat!r} in config/bot.json"
-
-        for idx, pattern in enumerate(cls.MEDIA_PATTERNS):
-            if not isinstance(pattern, str):
-                return f"media.patterns[{idx}] must be a regex string in config/bot.json"
-            try:
-                re.compile(pattern, re.IGNORECASE)
-            except re.error as e:
-                return f"Invalid regex in media.patterns[{idx}] ({pattern!r}): {e}"
-
-        for alt_id, main_id in cls.USER_MAPPING.items():
-            if alt_id == main_id:
-                return f"Self-mapping detected in user_mapping for {alt_id}"
-            if main_id in cls.USER_MAPPING:
-                return f"Chained/cyclic user_mapping detected: {alt_id} -> {main_id} -> {cls.USER_MAPPING[main_id]}"
-
-        seen_rr_ids: set[str] = set()
-        valid_styles = {"primary", "secondary", "success", "danger", "blurple", "grey", "gray", "green", "red"}
-        for idx, panel in enumerate(cls.REACTION_ROLES):
-            if not isinstance(panel, dict):
-                return f"reaction_roles[{idx}] must be an object in config/reaction_roles.json"
-            if panel.get("enabled", True) is False:
-                continue
-            ident = panel.get("identifier")
-            if not isinstance(ident, str) or not ident.strip():
-                return f"reaction_roles[{idx}] is missing a non-empty 'identifier'"
-            if ident in seen_rr_ids:
-                return f"Duplicate reaction role panel identifier {ident!r}"
-            seen_rr_ids.add(ident)
-            channel_id = panel.get("channel_id")
-            if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
-                return f"Reaction role panel {ident!r} is missing a valid positive integer 'channel_id'"
-            mode = panel.get("mode")
-            if mode not in ("reactions", "buttons"):
-                return f"Reaction role panel {ident!r} has invalid mode {mode!r} (expected 'reactions' or 'buttons')"
-            if mode == "buttons":
-                for m_idx, mapping in enumerate(panel.get("mappings", ())):
-                    if not isinstance(mapping, dict):
-                        return f"Reaction role panel {ident!r} mapping[{m_idx}] must be an object"
-                    style = str(mapping.get("style", "secondary")).lower()
-                    if style not in valid_styles:
-                        return f"Reaction role panel {ident!r} mapping[{m_idx}] has invalid button style {style!r}"
-        return None
+        return validate_config(cls)
 
 
 Config.initialize()

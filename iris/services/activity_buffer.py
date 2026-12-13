@@ -1,0 +1,316 @@
+"""Write-behind coalescing buffer for message, reaction, and interaction activity."""
+
+import asyncio
+import datetime
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Any
+
+from iris.config import log
+from iris.utils import utc_today
+
+_LIVE_ACTIVITY_BATCH_SIZE = 25
+_MAX_PENDING_ACTIVITY_EVENTS = 5000
+
+
+@dataclass
+class PendingUserActivity:
+    """Coalesced per-(user, guild) increments awaiting persistence."""
+
+    user_id: int
+    guild_id: int
+    last_active: datetime.datetime
+    joined_at: datetime.datetime | None
+    messages: int = 0
+    reactions: int = 0
+    media_count: int = 0
+    points: float = 0.0
+
+    def merge(self, other: "PendingUserActivity") -> None:
+        if other.last_active > self.last_active:
+            self.last_active = other.last_active
+        if self.joined_at is None and other.joined_at is not None:
+            self.joined_at = other.joined_at
+        self.messages += other.messages
+        self.reactions += other.reactions
+        self.media_count += other.media_count
+        self.points += other.points
+
+    def to_tuple(self) -> tuple[int, int, datetime.datetime, datetime.datetime | None, int, int, int, float]:
+        return (
+            self.user_id,
+            self.guild_id,
+            self.last_active,
+            self.joined_at,
+            self.messages,
+            self.reactions,
+            self.media_count,
+            self.points,
+        )
+
+
+@dataclass
+class PendingDailyActivity:
+    """Coalesced per-(user, guild, channel, date) increments awaiting persistence."""
+
+    user_id: int
+    guild_id: int
+    channel_id: int
+    date: datetime.date
+    messages: int = 0
+    reactions: int = 0
+    media_count: int = 0
+    points: float = 0.0
+
+    def merge(self, other: "PendingDailyActivity") -> None:
+        self.messages += other.messages
+        self.reactions += other.reactions
+        self.media_count += other.media_count
+        self.points += other.points
+
+    def to_tuple(self) -> tuple[int, int, int, datetime.date, int, int, int, float]:
+        return (
+            self.user_id,
+            self.guild_id,
+            self.channel_id,
+            self.date,
+            self.messages,
+            self.reactions,
+            self.media_count,
+            self.points,
+        )
+
+
+@dataclass(frozen=True)
+class PendingReactionLog:
+    """Buffered reaction interaction log awaiting batch insert."""
+
+    user_id: int
+    target_user_id: int
+    guild_id: int
+    channel_id: int
+    message_id: int
+    emoji: str
+    timestamp: datetime.datetime
+
+    def to_tuple(self) -> tuple[int, int, int, int, int, str, datetime.datetime]:
+        return (
+            self.user_id,
+            self.target_user_id,
+            self.guild_id,
+            self.channel_id,
+            self.message_id,
+            self.emoji,
+            self.timestamp,
+        )
+
+
+def _evict_oldest_dict_entries(mapping: dict[Any, Any], limit: int, label: str) -> None:
+    if len(mapping) <= limit:
+        return
+    dropped = len(mapping) - limit
+    for old_key in list(mapping.keys())[:dropped]:
+        mapping.pop(old_key, None)
+    log.error(f"{label} exceeded {limit} after flush failure; dropped {dropped} oldest entries.")
+
+
+class ActivityBuffer:
+    """Coalesces live activity increments in memory and flushes batches to PostgreSQL."""
+
+    def __init__(self, db_getter: Callable[[], Any]):
+        self._get_db = db_getter
+        self.enabled: bool = False
+        self.user_updates: dict[tuple[int, int], PendingUserActivity] = {}
+        self.daily_updates: dict[tuple[int, int, int, datetime.date], PendingDailyActivity] = {}
+        self.reaction_logs: list[PendingReactionLog] = []
+        self._event_count: int = 0
+        self._flush_lock = asyncio.Lock()
+        self._flush_task: asyncio.Task | None = None
+
+    @property
+    def has_pending(self) -> bool:
+        return bool(self.user_updates or self.daily_updates or self.reaction_logs)
+
+    @staticmethod
+    def log_flush_task_error(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.error(f"Unhandled error in activity flush task: {exc}", exc_info=exc)
+
+    def _maybe_schedule_flush(self) -> None:
+        self._event_count += 1
+        if self._event_count >= _LIVE_ACTIVITY_BATCH_SIZE and (
+            self._flush_task is None or self._flush_task.done()
+        ):
+            self._flush_task = asyncio.create_task(self.flush())
+            self._flush_task.add_done_callback(self.log_flush_task_error)
+
+    def enqueue_activity(
+        self,
+        *,
+        user_id: int,
+        guild_id: int,
+        channel_id: int,
+        now: datetime.datetime,
+        joined_at: datetime.datetime | None,
+        msg_inc: int = 0,
+        rx_inc: int = 0,
+        media_inc: int = 0,
+        points_inc: float = 0.0,
+        activity_date: datetime.date | None = None,
+    ) -> None:
+        u_key = (user_id, guild_id)
+        u_entry = PendingUserActivity(
+            user_id=user_id,
+            guild_id=guild_id,
+            last_active=now,
+            joined_at=joined_at,
+            messages=msg_inc,
+            reactions=rx_inc,
+            media_count=media_inc,
+            points=points_inc,
+        )
+        existing_user = self.user_updates.get(u_key)
+        if existing_user is None:
+            self.user_updates[u_key] = u_entry
+        else:
+            existing_user.merge(u_entry)
+
+        day = activity_date or utc_today()
+        d_key = (user_id, guild_id, channel_id, day)
+        d_entry = PendingDailyActivity(
+            user_id=user_id,
+            guild_id=guild_id,
+            channel_id=channel_id,
+            date=day,
+            messages=msg_inc,
+            reactions=rx_inc,
+            media_count=media_inc,
+            points=points_inc,
+        )
+        existing_daily = self.daily_updates.get(d_key)
+        if existing_daily is None:
+            self.daily_updates[d_key] = d_entry
+        else:
+            existing_daily.merge(d_entry)
+
+        self._maybe_schedule_flush()
+
+    def enqueue_reaction_log(
+        self,
+        user_id: int,
+        target_user_id: int,
+        guild_id: int,
+        channel_id: int,
+        message_id: int,
+        emoji: str,
+        timestamp: datetime.datetime,
+    ) -> None:
+        self.reaction_logs.append(
+            PendingReactionLog(
+                user_id=user_id,
+                target_user_id=target_user_id,
+                guild_id=guild_id,
+                channel_id=channel_id,
+                message_id=message_id,
+                emoji=emoji,
+                timestamp=timestamp,
+            )
+        )
+        self._maybe_schedule_flush()
+
+    def apply_to_leaderboard_data(
+        self,
+        guild_id: int,
+        days: int | None,
+        data: dict[int, dict],
+    ) -> None:
+        """Fold buffered in-memory activity increments into cached leaderboard stats."""
+        entries: Iterator[PendingUserActivity | PendingDailyActivity]
+        if days is None:
+            entries = (e for e in self.user_updates.values() if e.guild_id == guild_id)
+        else:
+            cutoff = utc_today() - datetime.timedelta(days=days)
+            entries = (
+                e for e in self.daily_updates.values() if e.guild_id == guild_id and e.date >= cutoff
+            )
+
+        for entry in entries:
+            bucket = data.setdefault(
+                entry.user_id,
+                {"messages": 0, "reactions": 0, "voice": 0.0, "points": 0.0, "stream": 0.0, "media": 0},
+            )
+            bucket["messages"] += entry.messages
+            bucket["reactions"] += entry.reactions
+            bucket["media"] = bucket.get("media", 0) + entry.media_count
+            bucket["points"] += entry.points
+
+    def _restore_failed_batch(
+        self,
+        user_batch: dict[tuple[int, int], PendingUserActivity],
+        daily_batch: dict[tuple[int, int, int, datetime.date], PendingDailyActivity],
+        rx_batch: list[PendingReactionLog],
+        prev_count: int,
+    ) -> None:
+        for k, v in user_batch.items():
+            cur = self.user_updates.get(k)
+            if cur is None:
+                self.user_updates[k] = v
+            else:
+                cur.merge(v)
+
+        for dk, dv in daily_batch.items():
+            d_cur = self.daily_updates.get(dk)
+            if d_cur is None:
+                self.daily_updates[dk] = dv
+            else:
+                d_cur.merge(dv)
+
+        restored_rx = rx_batch + self.reaction_logs
+        if len(restored_rx) > _MAX_PENDING_ACTIVITY_EVENTS:
+            dropped_rx = len(restored_rx) - _MAX_PENDING_ACTIVITY_EVENTS
+            restored_rx = restored_rx[dropped_rx:]
+            log.error(
+                f"Reaction history buffer exceeded {_MAX_PENDING_ACTIVITY_EVENTS} after flush failure; "
+                f"dropped {dropped_rx} oldest reaction logs."
+            )
+        self.reaction_logs = restored_rx
+        self._event_count += prev_count
+
+        _evict_oldest_dict_entries(self.user_updates, _MAX_PENDING_ACTIVITY_EVENTS, "Activity user buffer")
+        _evict_oldest_dict_entries(self.daily_updates, _MAX_PENDING_ACTIVITY_EVENTS, "Activity daily buffer")
+
+    async def flush(self) -> None:
+        """Flush coalesced message, reaction, and interaction increments to PostgreSQL."""
+        async with self._flush_lock:
+            if not self.has_pending:
+                self._event_count = 0
+                return
+            user_batch = dict(self.user_updates)
+            daily_batch = dict(self.daily_updates)
+            rx_batch = self.reaction_logs
+            prev_count = self._event_count
+            self.user_updates.clear()
+            self.daily_updates.clear()
+            self.reaction_logs = []
+            self._event_count = 0
+            try:
+                db = self._get_db()
+                await db.activity.flush_activity_batch(
+                    [v.to_tuple() for v in user_batch.values()],
+                    [v.to_tuple() for v in daily_batch.values()],
+                    reaction_logs=[r.to_tuple() for r in rx_batch],
+                )
+                log.debug(
+                    f"Flushed {prev_count} buffered activity events "
+                    f"(users={len(user_batch)}, daily={len(daily_batch)}, rx_logs={len(rx_batch)})."
+                )
+            except Exception as e:
+                self._restore_failed_batch(user_batch, daily_batch, rx_batch, prev_count)
+                log.error(
+                    f"Error flushing {prev_count} buffered activity events (re-queued): "
+                    f"{type(e).__name__}: {e}",
+                    exc_info=True,
+                )

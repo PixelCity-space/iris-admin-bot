@@ -8,9 +8,10 @@ import discord
 
 from iris.config import Config
 from iris.discord.cogs.admin import AdminCog
+from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.events import EventsCog
+from iris.discord.cogs.export import ExportCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
-from iris.discord.cogs.reports import ReportsCog
 from tests.e2e.fakes import FakeInteraction
 
 
@@ -169,7 +170,7 @@ async def test_scenario_88_server_analysis_bar_charts_and_empty_period_notice(e2
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
 
-    cog = ReportsCog(bot)
+    cog = AnalyticsCog(bot)
     # Empty period notice first
     inter_empty = FakeInteraction(guild, alice)
     await cog.server_analysis.callback(cog, inter_empty, type="voice", timeframe="7")
@@ -194,9 +195,9 @@ async def test_scenario_89_export_games_handles_departed_players_and_sync_copy(e
     # Departed user ID 88888 (not in guild.members) has game playtime!
     await db.games.add_game_minutes(88888, guild.id, "WoW", 120.0)
 
-    reports_cog = ReportsCog(bot)
+    export_cog = ExportCog(bot)
     inter_exp = FakeInteraction(guild, owner)
-    await reports_cog.export_data.callback(reports_cog, inter_exp, section="games", days=30)
+    await export_cog.export_data.callback(export_cog, inter_exp, section="games", days=30)
 
     parsed = json.loads(inter_exp.replies[0]["file"].fp.read().decode("utf-8"))
     top_player = parsed["games"]["popularity_alltime"][0]["top_players"][0]

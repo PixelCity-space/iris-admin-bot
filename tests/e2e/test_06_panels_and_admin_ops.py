@@ -10,7 +10,8 @@ from iris.config import Config
 from iris.discord.cogs.admin import AdminCog
 from iris.discord.cogs.presence import PresenceCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
-from iris.discord.cogs.reports import ReportsCog
+from iris.discord.cogs.analytics import AnalyticsCog
+from iris.discord.cogs.export import ExportCog
 from tests.e2e.fakes import FakeInteraction
 
 
@@ -129,7 +130,7 @@ async def test_scenario_43_guild_admin_non_owner_blocked_by_owner_check(e2e_env)
     bob = guild.add_member(222, "bob_admin", roles=[guild.default_role, admin_role])
     owner = guild.add_member(1, "real_owner")
 
-    cog = ReportsCog(bot)
+    cog = ExportCog(bot)
     owner_check = cog.export_data.checks[0]
     assert await owner_check(SimpleNamespace(client=bot, user=bob, guild=guild)) is False
     assert await owner_check(SimpleNamespace(client=bot, user=owner, guild=guild)) is True
@@ -148,7 +149,7 @@ async def test_scenario_44_export_section_filter_skips_unrelated_queries(e2e_env
 
     monkeypatch.setattr(db.activity, "get_guild_export_users", spy_act)
 
-    cog = ReportsCog(bot)
+    cog = ExportCog(bot)
     inter = FakeInteraction(guild, owner)
     await cog.export_data.callback(cog, inter, section="server", days=30)
 
@@ -169,7 +170,7 @@ async def test_scenario_45_full_export_produces_complete_valid_json_and_summary(
     await db.history.log_membership_event(alice.id, guild.id, "JOIN")
     await db.history.log_role(alice.id, guild.id, "WoW", "ADDED")
 
-    cog = ReportsCog(bot)
+    cog = ExportCog(bot)
     inter = FakeInteraction(guild, owner)
     await cog.export_data.callback(cog, inter, section="all", days=30)
 
@@ -212,9 +213,9 @@ async def test_scenario_47_peak_heatmap_and_presence_transient_db_error_recovery
     now = datetime.datetime.now(datetime.UTC)
     await db.archive.insert_message(1, guild.id, refs["general"].id, alice.id, alice.name, False, "hi", "", now)
 
-    reports_cog = ReportsCog(bot)
+    analytics_cog = AnalyticsCog(bot)
     inter = FakeInteraction(guild, alice)
-    await reports_cog.server_analysis.callback(reports_cog, inter, type="peak", timeframe="30")
+    await analytics_cog.server_analysis.callback(analytics_cog, inter, type="peak", timeframe="30")
     assert inter.replies[0]["file"].filename == "peak_heatmap.png"
 
     # Simulate transient DB error on PresenceCog "games" cycle -> must not crash loop!

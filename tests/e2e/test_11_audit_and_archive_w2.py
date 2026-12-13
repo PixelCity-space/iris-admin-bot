@@ -157,7 +157,7 @@ async def test_scenario_82_historical_sync_marks_forbidden_channel_completed_per
 
     states = await db.archive.get_sync_states_for_guild(guild.id)
     assert states[vault.id]["is_completed"] is True
-    assert (guild.id, vault.id) in archive_cog._completed_sync_channels
+    assert (guild.id, vault.id) in archive_cog.historical_sync.completed_channels
 
 
 async def test_scenario_98_bulk_emoji_audit_logs_single_request_and_reaction_skips_fetch(e2e_env, monkeypatch):

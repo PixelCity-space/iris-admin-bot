@@ -22,7 +22,7 @@ from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
-from iris.discord.cogs.reports import ReportsCog
+from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.stats import StatsCog
 from iris.discord.role_sync import safe_edit_member_roles
 from iris.services.exporter import ServerExporter
@@ -208,7 +208,7 @@ def test_configure_log_level_valid_and_invalid_fallback(caplog):
 async def test_server_analysis_logs_errors_and_handles_unknown_type(e2e_env, monkeypatch, caplog):
     bot, guild, db, _refs = e2e_env
     alice = guild.add_member(111, "alice")
-    cog = ReportsCog(bot)
+    cog = AnalyticsCog(bot)
 
     async def boom(*_args, **_kwargs):
         raise RuntimeError("analytics boom")

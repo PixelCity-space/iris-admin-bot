@@ -8,15 +8,10 @@ import discord
 
 from iris.config import Config, log
 from iris.discord.members import get_linked_accounts
-from iris.discord.role_sync import ensure_guild_role, safe_edit_member_roles
-from iris.utils import ensure_utc, parse_color, utc_now
+from iris.discord.role_sync import safe_edit_member_roles
+from iris.utils import ensure_utc, utc_now
 
 _STAGE2_CACHE_MAX = 5000
-_ROLE_SYNC_SPECS = (
-    ("stage_1", "STAGE_1_ROLE_ID"),
-    ("stage_2", "STAGE_2_ROLE_ID"),
-    ("basic_member", "BASIC_MEMBER_ROLE_ID"),
-)
 
 
 class InactivityService:
@@ -37,50 +32,6 @@ class InactivityService:
     @property
     def db(self):
         return self.bot.db
-
-    async def sync_managed_roles(self, guild: discord.Guild) -> None:
-        """Non-destructively sync stage_1/stage_2/basic_member roles (edit/create only, never delete)."""
-        role_sync = getattr(Config, "ROLE_SYNC", {})
-        if not isinstance(role_sync, dict) or not role_sync:
-            return
-
-        roles_by_name = {r.name: r for r in guild.roles}
-        updates: dict[str, int] = {}
-
-        for key, attr_name in _ROLE_SYNC_SPECS:
-            spec = role_sync.get(key)
-            if not isinstance(spec, dict) or spec.get("enabled", True) is False:
-                continue
-            name = spec.get("name")
-            if not name:
-                continue
-
-            has_color = "color" in spec and spec["color"] is not None
-            color_int = parse_color(spec.get("color"), default=0x99AAB5) if has_color else None
-            cfg_role_id = int(getattr(Config, attr_name, 0) or 0)
-
-            role = await ensure_guild_role(
-                guild,
-                roles_by_name,
-                name=name,
-                color_int=color_int,
-                cfg_role_id=cfg_role_id,
-                edit_reason="Syncing managed role with config/bot.json",
-                create_reason="Automated System Role Setup",
-                role_label="system role",
-            )
-            if role is None:
-                continue
-
-            if cfg_role_id != role.id:
-                setattr(Config, attr_name, role.id)
-                updates[key] = role.id
-
-        if updates:
-            if Config.update_bot_role_ids(updates):
-                log.info("Updated config/bot.json with synced system role IDs.")
-            else:
-                log.error("Failed to persist system role IDs to config/bot.json.")
 
     async def update_stage_roles(self, member: discord.Member, main_id: int) -> None:
         stage1_role = member.guild.get_role(Config.STAGE_1_ROLE_ID)

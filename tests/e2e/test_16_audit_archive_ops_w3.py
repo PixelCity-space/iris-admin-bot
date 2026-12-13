@@ -1,5 +1,6 @@
 """E2E Wave 3 Scenarios 135-142: Audit Degradation, Archive Cursors/Retention, Admin Sync, Export & Presence."""
 
+import asyncio
 import datetime
 import inspect
 import json
@@ -9,10 +10,11 @@ import discord
 
 from iris.config import Config
 from iris.discord.cogs.admin import AdminCog
+from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.presence import PresenceCog
-from iris.discord.cogs.reports import ReportsCog
+from iris.discord.cogs.export import ExportCog
 from tests.e2e.fakes import FakeInteraction, FakeMessage
 
 
@@ -195,7 +197,7 @@ async def test_scenario_141_export_server_section_maps_explicit_text_and_voice_o
     vip_chan.overwrites[r_vip] = discord.PermissionOverwrite(view_channel=True)
     refs["voice1"].overwrites[r_dj] = discord.PermissionOverwrite(connect=True)
 
-    cog = ReportsCog(bot)
+    cog = ExportCog(bot)
     inter = FakeInteraction(guild, owner)
     await cog.export_data.callback(cog, inter, section="server")
 
@@ -231,3 +233,73 @@ async def test_scenario_142_presence_cog_rotates_all_categories_and_falls_back_o
     assert len(bot.presence_history) == 6
     assert "AliceElite" in bot.presence_history[4].name
     assert "WoW" in bot.presence_history[5].name
+
+
+async def test_archive_cog_updates_edits_independently_and_coordinates_with_logging(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    await db.archive.insert_message(
+        9910, guild.id, refs["general"].id, alice.id, alice.name, False, "v1", "", datetime.datetime.now(datetime.UTC)
+    )
+
+    archive_cog = ArchiveCog(bot)
+    bot.cogs["ArchiveCog"] = archive_cog
+    log_cog = LoggingCog(bot)
+
+    # Even with message_edit audit logging disabled, ArchiveCog persists edits to the archive DB.
+    monkeypatch.setitem(Config.LOGGING["events"], "message_edit", {"enabled": False, "channel_id": None})
+    p1 = SimpleNamespace(
+        guild_id=guild.id,
+        channel_id=refs["general"].id,
+        message_id=9910,
+        cached_message=None,
+        data={"content": "v2", "author": {"id": str(alice.id), "bot": False}},
+    )
+    await archive_cog.on_raw_message_edit(p1)
+    stored = await db.archive.get_message(9910)
+    assert stored is not None and stored["content"] == "v2"
+    assert len(refs["logs"].messages) == 0
+
+    # Concurrent dispatch of ArchiveCog + LoggingCog preserves the exact pre-edit diff without DB race.
+    monkeypatch.setitem(Config.LOGGING["events"], "message_edit", {"enabled": True, "channel_id": None})
+    p2 = SimpleNamespace(
+        guild_id=guild.id,
+        channel_id=refs["general"].id,
+        message_id=9910,
+        cached_message=None,
+        data={"content": "v3", "author": {"id": str(alice.id), "bot": False}},
+    )
+    await asyncio.gather(archive_cog.on_raw_message_edit(p2), log_cog.on_raw_message_edit(p2))
+    stored2 = await db.archive.get_message(9910)
+    assert stored2 is not None and stored2["content"] == "v3"
+    assert len(refs["logs"].messages) == 1
+    embed = refs["logs"].messages[0].embeds[0]
+    assert embed.fields[0].value == "v2" and embed.fields[1].value == "v3"
+
+
+async def test_analytics_service_invalidates_cache_on_activity_epoch_bump(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    now = datetime.datetime.now(datetime.UTC)
+    await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=10), 2.0, False, None)
+    await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, 2.0, False, None, True)
+
+    calls = {"count": 0}
+    orig = db.analytics.get_voice_usage_raw
+
+    async def spy_voice(*args, **kwargs):
+        calls["count"] += 1
+        return await orig(*args, **kwargs)
+
+    monkeypatch.setattr(db.analytics, "get_voice_usage_raw", spy_voice)
+    cog = AnalyticsCog(bot)
+
+    await cog.service.get_analysis_chart(guild, "voice", "30")
+    await cog.service.get_analysis_chart(guild, "voice", "30")
+    assert calls["count"] == 1
+
+    # New voice session bumps activity epoch -> next analysis query refreshes cache.
+    await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=5), 2.0, False, None)
+    await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, 2.0, False, None, True)
+    await cog.service.get_analysis_chart(guild, "voice", "30")
+    assert calls["count"] == 2

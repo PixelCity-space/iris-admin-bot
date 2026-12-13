@@ -9,13 +9,14 @@ import discord
 import pytest
 
 from iris.config import Config, Messages
+from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.boost import BoostCog
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
+from iris.discord.cogs.export import ExportCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
-from iris.discord.cogs.reports import ReportsCog
 from iris.discord.cogs.stats import StatsCog
 from iris.ui.spotlight import ModernElitesView
 from iris.ui.views import ModernLeaderboardView, ModernProfileView
@@ -121,7 +122,7 @@ async def test_edge_27_me_during_streaming_merges_buffered_chat_and_live_voice_i
 async def test_edge_28_empty_server_analysis_is_not_cached_before_data_arrives(e2e_env):
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    cog = ReportsCog(bot)
+    cog = AnalyticsCog(bot)
 
     inter1 = FakeInteraction(guild, alice)
     await cog.server_analysis.callback(cog, inter1, type="peak", timeframe="7")
@@ -146,13 +147,14 @@ async def test_edge_29_deleted_channel_and_departed_user_safe_in_analysis_and_ex
     await db.voice.start_voice_session(departed_uid, guild.id, deleted_ch_id, now - datetime.timedelta(minutes=25), 2.0, True, "Stream")
     await db.voice.finalize_voice_session_tx(departed_uid, guild.id, deleted_ch_id, now, 2.0, True, "Stream", True)
 
-    cog = ReportsCog(bot)
+    analytics_cog = AnalyticsCog(bot)
     inter_ana = FakeInteraction(guild, owner)
-    await cog.server_analysis.callback(cog, inter_ana, type="voice", timeframe="30")
+    await analytics_cog.server_analysis.callback(analytics_cog, inter_ana, type="voice", timeframe="30")
     assert inter_ana.replies[0]["file"] is not None
 
+    export_cog = ExportCog(bot)
     inter_exp = FakeInteraction(guild, owner)
-    await cog.export_data.callback(cog, inter_exp, section="logs", days=30)
+    await export_cog.export_data.callback(export_cog, inter_exp, section="logs", days=30)
     payload = json.loads(inter_exp.replies[0]["file"].fp.read().decode("utf-8"))
     stream_entry = payload["logs"]["streams"][0]
     assert stream_entry["channel_name"] is None
@@ -178,7 +180,7 @@ async def test_edge_30_export_members_sorts_stages_and_computes_accurate_countdo
             m_norm.id,
         )
 
-    cog = ReportsCog(bot)
+    cog = ExportCog(bot)
     inter = FakeInteraction(guild, owner)
     await cog.export_data.callback(cog, inter, section="members", days=30)
     payload = json.loads(inter.replies[0]["file"].fp.read().decode("utf-8"))
@@ -543,14 +545,16 @@ async def test_edge_42_sequential_uncached_edits_preserve_incremental_diffs(e2e_
     await db.archive.insert_message(
         94201, guild.id, refs["general"].id, alice.id, alice.name, False, "v1", "", datetime.datetime.now(datetime.UTC)
     )
+    archive_cog = ArchiveCog(bot)
+    bot.cogs["ArchiveCog"] = archive_cog
     log_cog = LoggingCog(bot)
 
-    await log_cog.on_raw_message_edit(
-        SimpleNamespace(channel_id=refs["general"].id, message_id=94201, cached_message=None, data={"content": "v2", "author": {"id": alice.id, "bot": False}})
-    )
-    await log_cog.on_raw_message_edit(
-        SimpleNamespace(channel_id=refs["general"].id, message_id=94201, cached_message=None, data={"content": "v3", "author": {"id": alice.id, "bot": False}})
-    )
+    p1 = SimpleNamespace(channel_id=refs["general"].id, message_id=94201, cached_message=None, data={"content": "v2", "author": {"id": alice.id, "bot": False}})
+    p2 = SimpleNamespace(channel_id=refs["general"].id, message_id=94201, cached_message=None, data={"content": "v3", "author": {"id": alice.id, "bot": False}})
+    await archive_cog.on_raw_message_edit(p1)
+    await log_cog.on_raw_message_edit(p1)
+    await archive_cog.on_raw_message_edit(p2)
+    await log_cog.on_raw_message_edit(p2)
 
     assert len(refs["logs"].messages) == 2
     e1, e2 = refs["logs"].messages[0].embeds[0], refs["logs"].messages[1].embeds[0]

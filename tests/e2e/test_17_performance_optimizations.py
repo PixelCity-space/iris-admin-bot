@@ -14,7 +14,7 @@ from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
-from iris.discord.cogs.reports import ReportsCog
+from iris.discord.cogs.analytics import AnalyticsCog
 from iris.rendering.cards import (
     _OUTER_CARD_CACHE,
     _PREPARED_BG_CACHE,
@@ -62,16 +62,18 @@ async def test_uncached_edit_respects_bot_filter_without_updating_archive(e2e_en
         datetime.datetime.now(datetime.UTC),
     )
 
+    archive_cog = ArchiveCog(bot)
+    bot.cogs["ArchiveCog"] = archive_cog
     log_cog = LoggingCog(bot)
-    await log_cog.on_raw_message_edit(
-        SimpleNamespace(
-            guild_id=guild.id,
-            channel_id=refs["general"].id,
-            message_id=21001,
-            cached_message=None,
-            data={"content": "edited", "author": {}},
-        )
+    edit_payload = SimpleNamespace(
+        guild_id=guild.id,
+        channel_id=refs["general"].id,
+        message_id=21001,
+        cached_message=None,
+        data={"content": "edited", "author": {}},
     )
+    await archive_cog.on_raw_message_edit(edit_payload)
+    await log_cog.on_raw_message_edit(edit_payload)
     stored = await db.archive.get_message(21001)
     assert stored["content"] == "original"
     assert len(refs["logs"].messages) == 0
@@ -206,7 +208,7 @@ async def test_server_analysis_ttl_cache_skips_repeat_db_queries(e2e_env, monkey
         return await orig(*args, **kwargs)
 
     monkeypatch.setattr(db.analytics, "get_voice_usage_raw", spy_voice)
-    cog = ReportsCog(bot)
+    cog = AnalyticsCog(bot)
 
     inter1 = FakeInteraction(guild, alice)
     await cog.server_analysis.callback(cog, inter1, type="voice", timeframe="30")
@@ -401,7 +403,7 @@ async def test_reaction_interaction_logs_batch_and_leaderboard_folds_pending_in_
             )
         )
         assert single_log_calls["count"] == 0
-        assert len(bot.activity_tracker._pending_reaction_logs) == 1
+        assert len(bot.activity_tracker.buffer.reaction_logs) == 1
 
         # Calling get_leaderboard with active buffered events + new live voice peer reuses DB cache
         # while still reflecting Bob's pending reaction points in RAM!

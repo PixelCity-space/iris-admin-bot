@@ -7,6 +7,8 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, log
+from iris.discord.role_provisioning import sync_managed_system_roles
+from iris.services.activity_buffer import ActivityBuffer
 from iris.services.notifications import NotificationService
 from iris.utils import utc_now
 
@@ -39,7 +41,7 @@ class EventsCog(commands.Cog):
             try:
                 loop = asyncio.get_running_loop()
                 task = loop.create_task(self.activity_tracker.flush_pending_activity())
-                task.add_done_callback(self.activity_tracker._log_flush_task_error)
+                task.add_done_callback(ActivityBuffer.log_flush_task_error)
             except RuntimeError:
                 log.warning("EventsCog unloaded without running event loop; buffered activity was not flushed.")
 
@@ -50,7 +52,7 @@ class EventsCog(commands.Cog):
 
     async def _reconcile_guild_on_ready(self, guild: discord.Guild, db_sessions: dict, now) -> None:
         try:
-            await self.inactivity.sync_managed_roles(guild)
+            await sync_managed_system_roles(guild)
         except Exception as e:
             log.error(f"Error syncing managed roles for {guild.name} ({guild.id}): {e}", exc_info=True)
 

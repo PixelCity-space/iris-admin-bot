@@ -138,16 +138,18 @@ async def test_scenario_37_uncached_edit_to_empty_text_updates_archive_and_logs(
         datetime.datetime.now(datetime.UTC),
     )
 
+    archive_cog = ArchiveCog(bot)
+    bot.cogs["ArchiveCog"] = archive_cog
     log_cog = LoggingCog(bot)
-    await log_cog.on_raw_message_edit(
-        SimpleNamespace(
-            guild_id=guild.id,
-            channel_id=refs["general"].id,
-            message_id=7020,
-            cached_message=None,
-            data={"content": "", "author": {"id": str(alice.id), "bot": False}},
-        )
+    edit_payload = SimpleNamespace(
+        guild_id=guild.id,
+        channel_id=refs["general"].id,
+        message_id=7020,
+        cached_message=None,
+        data={"content": "", "author": {"id": str(alice.id), "bot": False}},
     )
+    await archive_cog.on_raw_message_edit(edit_payload)
+    await log_cog.on_raw_message_edit(edit_payload)
     assert len(refs["logs"].messages) == 1
     updated = await db.archive.get_message(7020)
     assert updated["content"] == ""

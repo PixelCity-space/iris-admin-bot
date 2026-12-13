@@ -5,6 +5,7 @@ from discord.ext import commands, tasks
 
 from iris.config import Config, Messages, get_feedback, log
 from iris.discord.base import IrisCog, send_interaction_error
+from iris.discord.role_provisioning import sync_elite_roles
 from iris.services.elites import ElitesService
 from iris.ui.spotlight import (
     ModernEliteLogView,
@@ -32,7 +33,7 @@ class ElitesCog(IrisCog):
     async def on_ready(self):
         for guild in self.bot.guilds:
             try:
-                await self.service.setup_roles(guild)
+                await sync_elite_roles(guild, self.db.elites)
             except Exception as e:
                 log.error(f"Error syncing elite roles on ready for {guild.name} ({guild.id}): {e}", exc_info=True)
 
