@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import os
 import sys
@@ -38,6 +39,7 @@ class IrisBot(commands.Bot):
         self.voice_tracker = VoiceTracker(self)
         self.engine = StatsEngine(self.db, self)
         self.http_session: aiohttp.ClientSession | None = None
+        self.startup_reconciled = asyncio.Event()
 
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))

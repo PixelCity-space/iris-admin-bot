@@ -1,5 +1,6 @@
 """Tests verifying fail-fast behavior and data-loss prevention across config, UI, and cogs."""
 
+import asyncio
 import datetime
 import json
 import logging
@@ -734,6 +735,36 @@ async def test_presence_scope_voice_reconcile_and_elites_fail_fast(e2e_env, monk
     async with db.pool.acquire() as conn:
         vs_rows = await conn.fetch("SELECT channel_id FROM voice_sessions WHERE user_id = $1", 999991)
     assert len(vs_rows) == 1 and vs_rows[0]["channel_id"] == refs["voice1"].id
+
+
+async def test_presence_waits_for_startup_reconciliation_before_first_status(e2e_env, monkeypatch):
+    bot, guild, _db, _refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    guild.add_role(6010, "WoW", position=2)
+    alice.activities = [SimpleNamespace(type=discord.ActivityType.playing, name="World of Warcraft")]
+
+    bot.startup_reconciled = asyncio.Event()
+    events_cog = EventsCog(bot)
+    bot.cogs["EventsCog"] = events_cog
+
+    monkeypatch.setattr(Config, "PRESENCE_ROTATION", ["stats"])
+    monkeypatch.setattr("iris.discord.cogs.presence.random.choice", lambda seq: "players" if "players" in seq else seq[0])
+    pres_cog = PresenceCog(bot)
+
+    async def _run_presence_boot():
+        await pres_cog.before_presence_task()
+        await pres_cog.presence_task.coro(pres_cog)
+
+    waiter = asyncio.create_task(_run_presence_boot())
+    await asyncio.sleep(0)
+    assert not waiter.done()
+
+    await events_cog.on_ready()
+    await waiter
+
+    assert bot.presence_history
+    assert "1" in bot.presence_history[-1].name
+
 
 
 

@@ -93,15 +93,20 @@ class EventsCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        await self.tracker.load_franchises()
-        db_sessions = await self.db.voice.get_active_voice_sessions()
-        log.info(
-            f"Cog Events: Bot ready as {self.bot.user} across {len(self.bot.guilds)} guild(s) "
-            f"({len(db_sessions)} persisted voice session(s))."
-        )
-        now = utc_now()
-        if self.bot.guilds:
-            await asyncio.gather(*(self._reconcile_guild_on_ready(g, db_sessions, now) for g in self.bot.guilds))
+        try:
+            await self.tracker.load_franchises()
+            db_sessions = await self.db.voice.get_active_voice_sessions()
+            log.info(
+                f"Cog Events: Bot ready as {self.bot.user} across {len(self.bot.guilds)} guild(s) "
+                f"({len(db_sessions)} persisted voice session(s))."
+            )
+            now = utc_now()
+            if self.bot.guilds:
+                await asyncio.gather(*(self._reconcile_guild_on_ready(g, db_sessions, now) for g in self.bot.guilds))
+        finally:
+            startup_ev = getattr(self.bot, "startup_reconciled", None)
+            if startup_ev is not None:
+                startup_ev.set()
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):

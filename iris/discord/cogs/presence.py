@@ -1,3 +1,4 @@
+import asyncio
 import random
 import time
 
@@ -146,6 +147,12 @@ class PresenceCog(commands.Cog):
     @presence_task.before_loop
     async def before_presence_task(self):
         await self.bot.wait_until_ready()
+        startup_ev = getattr(self.bot, "startup_reconciled", None)
+        if startup_ev is not None and self.bot.get_cog("EventsCog") is not None:
+            try:
+                await asyncio.wait_for(startup_ev.wait(), timeout=60.0)
+            except asyncio.TimeoutError:
+                log.warning("PresenceCog startup wait timed out waiting for EventsCog reconciliation.")
 
 
 async def setup(bot):
