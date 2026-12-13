@@ -4,6 +4,7 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, Messages, log
+from iris.ui.spotlight import get_category_labels
 
 
 class PresenceCog(commands.Cog):
@@ -53,7 +54,7 @@ class PresenceCog(commands.Cog):
                 else:
                     active_games = {game for (_mid, _gid, game) in self.bot.tracker.active_sessions.keys() if game != "Spotify"}
                     activity = discord.Activity(
-                        type=discord.ActivityType.playing,
+                        type=discord.ActivityType.watching,
                         name=Messages.PRESENCE_TRACKING_GAMES.replace("{count}", str(len(active_games))),
                     )
 
@@ -66,14 +67,7 @@ class PresenceCog(commands.Cog):
                     cat, uid = random.choice(list(elites.items()))
                     user = self.bot.get_user(uid)
                     name = user.display_name if user else Messages.LB_UNKNOWN_USER.format(id=uid)
-                    cat_map = {
-                        "spotify": Messages.CAT_SPOTIFY,
-                        "gamer_total": Messages.CAT_GAMER_TOTAL,
-                        "gamer_variety": Messages.CAT_GAMER_VARIETY,
-                        "streamer": Messages.CAT_STREAMER,
-                        "media": Messages.CAT_MEME,
-                    }
-                    cat_name = cat_map.get(cat, cat)
+                    cat_name = get_category_labels().get(cat, cat)
                     activity = discord.Activity(
                         type=discord.ActivityType.watching,
                         name=Messages.PRESENCE_PRAISING_ELITE.replace("{user}", name).replace("{category}", cat_name),

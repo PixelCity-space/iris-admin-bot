@@ -5,8 +5,9 @@ import asyncio
 import discord
 
 from iris.config import Config, log
-from iris.services.activity import ActivityProcessor, VoiceSession
+from iris.discord.members import get_linked_accounts
 from iris.services.inactivity import InactivityService
+from iris.services.voice_rules import VoiceRules, VoiceSession
 from iris.utils import ensure_utc, utc_now
 
 
@@ -66,19 +67,19 @@ class VoiceTracker:
             f"Voice session started: main={main_id}, guild={guild_id}, channel={channel_id}, tier={tier}, stream={is_streaming}"
         )
 
-    async def _record_overlaps(
+    def _collect_overlaps(
         self,
         main_id: int,
         guild: discord.Guild,
         channel_id: int,
         start,
         now,
-    ) -> None:
+    ) -> list[tuple[int, float]]:
         if not channel_id:
-            return
+            return []
         channel = guild.get_channel(channel_id)
         if not channel:
-            return
+            return []
 
         overlaps: list[tuple[int, float]] = []
         seen_partners: set[int] = set()
@@ -98,9 +99,7 @@ class VoiceTracker:
             overlap_mins = (now - overlap_start).total_seconds() / 60
             if overlap_mins > 0:
                 overlaps.append((peer_main_id, overlap_mins))
-
-        if overlaps:
-            await self.db.voice.record_voice_overlaps(main_id, guild.id, overlaps)
+        return overlaps
 
     async def finalize_session(
         self,
@@ -114,40 +113,27 @@ class VoiceTracker:
         is_qual: bool,
         member_for_award: discord.Member | None = None,
     ) -> None:
-        sess_data = await self.db.voice.end_voice_session(main_id, guild.id)
-        if not sess_data:
-            log.debug(f"finalize_session skipped: no active DB session for main={main_id} in {guild.name}")
-            return
-
-        start = ensure_utc(sess_data["joined_at"])
-        mins = (now - start).total_seconds() / 60
-        if mins <= 0:
-            log.debug(f"finalize_session ignored non-positive duration ({mins:.3f}m) for main={main_id}")
-            return
-
-        await self.db.activity.add_voice_minutes(
+        mins = await self.db.voice.finalize_voice_session_tx(
             main_id,
             guild.id,
             channel_id,
-            mins,
-            multiplier=mult,
-            is_streaming=bool(is_streaming),
-            is_qualified=is_qual,
+            now,
+            mult,
+            bool(is_streaming),
+            stream_name,
+            is_qual,
+            overlap_fn=lambda start: self._collect_overlaps(main_id, guild, channel_id, start, now),
         )
-        if channel_id:
-            await self.db.voice.log_voice_session(
-                main_id,
-                guild.id,
-                channel_id,
-                start,
-                now,
-                mins,
-                stream_detail=stream_name,
-                is_streaming=bool(is_streaming),
-            )
-            await self._record_overlaps(main_id, guild, channel_id, start, now)
-        if is_qual and member_for_award is not None:
-            await self.inactivity.check_basic_member_award(member_for_award)
+        if mins is None:
+            log.debug(f"finalize_session skipped: no active DB session for main={main_id} in {guild.name}")
+            return
+        if mins <= 0:
+            log.debug(f"finalize_session ignored non-positive duration ({mins:.3f}m) for main={main_id}")
+            return
+        if is_qual and member_for_award is not None and Config.BASIC_MEMBER_THRESHOLD_MINS > 0:
+            basic_role = guild.get_role(Config.BASIC_MEMBER_ROLE_ID)
+            if basic_role and basic_role not in member_for_award.roles:
+                await self.inactivity.check_basic_member_award(member_for_award)
 
     async def reconcile_guild_on_ready(
         self,
@@ -157,6 +143,7 @@ class VoiceTracker:
         now,
     ) -> None:
         pending_coros = []
+        sessions_to_start: list[tuple] = []
         handled_keys: set[tuple[int, int]] = set()
         channel_humans_cache: dict[int, set[int]] = {}
         sem = asyncio.Semaphore(8)
@@ -180,11 +167,11 @@ class VoiceTracker:
                     continue
                 handled_keys.add(session_key)
 
-                linked_accounts = InactivityService.get_linked_accounts(guild, main_id, m)
-                tier, is_streaming, stream_name = ActivityProcessor.get_best_tier(
+                linked_accounts = get_linked_accounts(guild, main_id, m)
+                tier, is_streaming, stream_name = VoiceRules.get_best_tier(
                     linked_accounts, channel_humans_cache=channel_humans_cache
                 )
-                is_qual = ActivityProcessor.is_qualified(m, channel_humans_cache=channel_humans_cache)
+                is_qual = VoiceRules.is_qualified(m, channel_humans_cache=channel_humans_cache)
 
                 if session_key in db_sessions:
                     sess = db_sessions[session_key]
@@ -195,26 +182,21 @@ class VoiceTracker:
                         stream_name=stream_name,
                         is_qualified=is_qual,
                     )
-                elif ActivityProcessor.is_active_voice(linked_accounts):
+                elif VoiceRules.is_active_voice(linked_accounts):
                     active_channel = self._get_active_voice_channel(linked_accounts, m.voice.channel)
-                    pending_coros.append(
-                        _run_guarded(
-                            self._start_tracking(
-                                session_key,
-                                main_id,
-                                guild.id,
-                                active_channel.id,
-                                now,
-                                tier,
-                                is_streaming,
-                                stream_name,
-                                is_qual,
-                            )
-                        )
+                    self.active_sessions[session_key] = VoiceSession(
+                        started_at=now,
+                        multiplier=tier,
+                        is_streaming=bool(is_streaming),
+                        stream_name=stream_name,
+                        is_qualified=is_qual,
+                    )
+                    sessions_to_start.append(
+                        (main_id, guild.id, active_channel.id, now, tier, is_streaming, stream_name)
                     )
 
             elif session_key in db_sessions and session_key not in handled_keys:
-                linked_accounts = InactivityService.get_linked_accounts(guild, main_id, m)
+                linked_accounts = get_linked_accounts(guild, main_id, m)
                 is_someone_still_in = any(
                     other.voice
                     and other.voice.channel
@@ -240,6 +222,8 @@ class VoiceTracker:
                         )
                     )
 
+        if sessions_to_start:
+            pending_coros.append(self.db.voice.start_voice_sessions_batch(sessions_to_start))
         if pending_coros:
             await asyncio.gather(*pending_coros)
 
@@ -253,7 +237,7 @@ class VoiceTracker:
         if channel_humans_cache is None:
             channel_humans_cache = {}
         if channel.id not in channel_humans_cache:
-            channel_humans_cache[channel.id] = ActivityProcessor.get_channel_human_main_ids(channel)
+            channel_humans_cache[channel.id] = VoiceRules.get_channel_human_main_ids(channel)
 
         transitions = []
         seen_mains: set[int] = set()
@@ -270,11 +254,11 @@ class VoiceTracker:
             if prev_sess is None:
                 continue
 
-            linked = InactivityService.get_linked_accounts(guild, m_main_id, other)
-            m_new_tier, m_new_stream, m_new_sname = ActivityProcessor.get_best_tier(
+            linked = get_linked_accounts(guild, m_main_id, other)
+            m_new_tier, m_new_stream, m_new_sname = VoiceRules.get_best_tier(
                 linked, channel_humans_cache=channel_humans_cache
             )
-            m_new_qual = ActivityProcessor.is_qualified(other, channel_humans_cache=channel_humans_cache)
+            m_new_qual = VoiceRules.is_qualified(other, channel_humans_cache=channel_humans_cache)
             if (
                 m_new_tier == prev_sess.multiplier
                 and m_new_stream == prev_sess.is_streaming
@@ -327,14 +311,14 @@ class VoiceTracker:
         session_key = (guild.id, main_id)
         now = utc_now()
         channel_humans_cache: dict[int, set[int]] = {}
-        linked_accounts = InactivityService.get_linked_accounts(guild, main_id, member)
-        active_now = ActivityProcessor.is_active_voice(linked_accounts)
-        new_tier, is_streaming, stream_name = ActivityProcessor.get_best_tier(
+        linked_accounts = get_linked_accounts(guild, main_id, member)
+        active_now = VoiceRules.is_active_voice(linked_accounts)
+        new_tier, is_streaming, stream_name = VoiceRules.get_best_tier(
             linked_accounts, channel_humans_cache=channel_humans_cache
         )
 
         prev_sess = self.active_sessions.get(session_key)
-        new_qual = ActivityProcessor.is_qualified(member, channel_humans_cache=channel_humans_cache)
+        new_qual = VoiceRules.is_qualified(member, channel_humans_cache=channel_humans_cache)
         channel_changed = before.channel != after.channel
 
         if prev_sess is not None:

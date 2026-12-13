@@ -1,8 +1,11 @@
 {
     "spotify": {
         "role_id": 0,
-        "name": "SpotiViber",
-        "color": "0x1DB954"
+        "name": "Soundtrack",
+        "color": "0x1DB954",
+        "previous_names": [
+            "SpotiViber"
+        ]
     },
     "godgamer": {
         "role_id": 0,
@@ -11,22 +14,34 @@
     },
     "variety": {
         "role_id": 0,
-        "name": "VarietyGamer",
-        "color": "0xE67E22"
+        "name": "Flex",
+        "color": "0xE67E22",
+        "previous_names": [
+            "VarietyGamer"
+        ]
     },
     "streamer": {
         "role_id": 0,
-        "name": "Sharing is Caring",
-        "color": "0x9146FF"
+        "name": "Showrunner",
+        "color": "0x9146FF",
+        "previous_names": [
+            "Sharing is Caring"
+        ]
     },
     "media": {
         "role_id": 0,
-        "name": "MemeLord",
-        "color": "0x9B59B6"
+        "name": "Dealer",
+        "color": "0x9B59B6",
+        "previous_names": [
+            "MemeLord"
+        ]
     },
     "hall_of_fame": {
         "role_id": 0,
-        "name": "GOAT",
-        "color": "0xB9F2FF"
+        "name": "Icon",
+        "color": "0xB9F2FF",
+        "previous_names": [
+            "GOAT"
+        ]
     }
 }

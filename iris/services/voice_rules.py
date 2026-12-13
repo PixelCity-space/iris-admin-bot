@@ -1,0 +1,177 @@
+"""Voice session state model and voice tier / qualification rules."""
+
+from dataclasses import dataclass
+import datetime
+
+import discord
+
+from iris.config import Config
+
+
+@dataclass
+class VoiceSession:
+    """In-memory active voice tracking state for a (guild_id, main_id) pair."""
+
+    started_at: datetime.datetime
+    multiplier: float
+    is_streaming: bool
+    stream_name: str | None
+    is_qualified: bool
+
+
+class VoiceRules:
+    """Evaluates voice channel peer presence, point tiers, and basic-member qualification."""
+
+    @staticmethod
+    def get_channel_human_main_ids(channel) -> set[int]:
+        """Collect unique non-bot main user IDs currently in a voice channel."""
+        if not channel:
+            return set()
+        return {
+            Config.get_main_id(m.id)
+            for m in getattr(channel, "members", ())
+            if not m.bot
+        }
+
+    @staticmethod
+    def has_human_peer(channel, main_id: int, human_main_ids: set[int] | None = None) -> bool:
+        if not channel:
+            return False
+        if human_main_ids is not None:
+            return len(human_main_ids) > 1 or (len(human_main_ids) == 1 and main_id not in human_main_ids)
+        return any(
+            not m.bot and Config.get_main_id(m.id) != main_id
+            for m in getattr(channel, "members", ())
+        )
+
+    @staticmethod
+    def _is_active_member_voice(member: discord.Member | None) -> bool:
+        if not member or not member.voice or not member.voice.channel:
+            return False
+        channel = member.voice.channel
+        afk_ch = getattr(getattr(member, "guild", None), "afk_channel", None)
+        if channel.id == Config.AFK_CHANNEL_ID or (afk_ch is not None and channel == afk_ch):
+            return False
+        if member.voice.self_deaf or member.voice.deaf:
+            return False
+        return True
+
+    @classmethod
+    def is_active_voice(cls, members: list[discord.Member]) -> bool:
+        return any(cls._is_active_member_voice(m) for m in members)
+
+    @classmethod
+    def get_voice_components(
+        cls,
+        member: discord.Member | None,
+        channel_humans_cache: dict[int, set[int]] | None = None,
+    ):
+        if not cls._is_active_member_voice(member):
+            if member and member.voice and member.voice.channel:
+                ch = member.voice.channel
+                afk_ch = getattr(getattr(member, "guild", None), "afk_channel", None)
+                if ch.id == Config.AFK_CHANNEL_ID or (afk_ch is not None and ch == afk_ch):
+                    return 0, 0, 0, None, False, "AFK"
+                if member.voice.self_deaf or member.voice.deaf:
+                    return 0, 0, 0, None, False, "Deafened"
+            return 0, 0, 0, None, False, "Inactive"
+
+        main_id = Config.get_main_id(member.id)
+        ch = member.voice.channel
+        human_main_ids = None
+        if channel_humans_cache is not None:
+            human_main_ids = channel_humans_cache.get(ch.id)
+            if human_main_ids is None:
+                human_main_ids = cls.get_channel_human_main_ids(ch)
+                channel_humans_cache[ch.id] = human_main_ids
+
+        if not cls.has_human_peer(ch, main_id, human_main_ids=human_main_ids):
+            return 0, 0, 0, None, False, "Solo"
+
+        base = 1 if (member.voice.self_mute or member.voice.mute) else Config.POINTS_VOICE
+        desc = "Muted" if base == 1 else "Voice"
+
+        stream_bonus = 0
+        video_bonus = 0
+        is_streaming = False
+        stream_name = None
+
+        if member.voice.self_stream:
+            is_streaming = True
+            stream_bonus = Config.POINTS_STREAM_BONUS
+            stream_name = Config.DEFAULT_STREAM_NAME
+            for activity in member.activities:
+                if activity.type == discord.ActivityType.playing:
+                    stream_name = activity.name
+                    break
+
+        if member.voice.self_video:
+            video_bonus = Config.POINTS_VIDEO_BONUS
+
+        return base, stream_bonus, video_bonus, stream_name, is_streaming, desc
+
+    @staticmethod
+    def get_best_tier(
+        members: list[discord.Member],
+        channel_humans_cache: dict[int, set[int]] | None = None,
+    ):
+        if not members:
+            return 0, False, "Inactive"
+
+        best_base = 0
+        max_stream_bonus = 0
+        max_video_bonus = 0
+        best_stream_name = None
+        has_any_streaming = False
+
+        for m in members:
+            base, s_bonus, v_bonus, s_name, _, _ = VoiceRules.get_voice_components(
+                m, channel_humans_cache=channel_humans_cache
+            )
+            if base > best_base:
+                best_base = base
+            if s_bonus > max_stream_bonus:
+                max_stream_bonus = s_bonus
+                best_stream_name = s_name
+                has_any_streaming = True
+            if v_bonus > max_video_bonus:
+                max_video_bonus = v_bonus
+
+        final_tier = best_base + max_stream_bonus + max_video_bonus
+
+        status_parts = []
+        if has_any_streaming:
+            status_parts.append(f"Streaming: {best_stream_name}")
+        if max_video_bonus > 0:
+            status_parts.append("Video")
+
+        if not status_parts:
+            desc = "Voice" if best_base >= 2 else ("Muted" if best_base == 1 else "Deafened/AFK/Solo")
+        else:
+            desc = " + ".join(status_parts)
+
+        return final_tier, has_any_streaming, desc
+
+    @classmethod
+    def is_qualified(
+        cls,
+        member: discord.Member | None,
+        channel_humans_cache: dict[int, set[int]] | None = None,
+    ) -> bool:
+        if not member or member.bot:
+            return False
+        if any(role.id in Config.BASIC_MEMBER_EXCLUDED_ROLES for role in member.roles):
+            return False
+        if not cls._is_active_member_voice(member):
+            return False
+        if member.voice.self_mute or member.voice.mute:
+            return False
+        ch = member.voice.channel
+        human_main_ids = None
+        if channel_humans_cache is not None:
+            human_main_ids = channel_humans_cache.get(ch.id)
+            if human_main_ids is None:
+                human_main_ids = cls.get_channel_human_main_ids(ch)
+                channel_humans_cache[ch.id] = human_main_ids
+        return cls.has_human_peer(ch, Config.get_main_id(member.id), human_main_ids=human_main_ids)
+

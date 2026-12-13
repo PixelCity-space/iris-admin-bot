@@ -1,2 +1,2 @@
-"""Discord UI views, modals, and layout helpers."""
+"""Discord UI views, modals, panels, and layout helpers."""
 

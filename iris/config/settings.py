@@ -15,6 +15,14 @@ _DEFAULT_MEDIA_PATTERNS = [
     r"https?://[^\s]+\.(?:jpg|jpeg|png|gif|webp|mp4|webm|mov)(?:\?[^\s]+)?",
 ]
 
+ELITE_CATEGORY_CONFIG_MAP = {
+    "spotify": "spotify",
+    "gamer_total": "godgamer",
+    "gamer_variety": "variety",
+    "streamer": "streamer",
+    "media": "media",
+}
+
 
 class Config:
     PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,14 +41,14 @@ class Config:
         return os.path.join(cls.CONFIG_DIR, filename)
 
     @classmethod
-    def _read_json(cls, filename: str, default):
+    def _read_json(cls, filename: str, default=None):
         path = cls._config_path(filename)
         try:
             with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception as e:
-            log.error(f"Error loading {path}: {e}", exc_info=True)
-            return default
+            log.error(f"Error loading required config {path}: {e}", exc_info=True)
+            raise
 
     @classmethod
     def _write_json(cls, filename: str, data) -> None:
@@ -67,6 +75,8 @@ class Config:
         cls.BASIC_MEMBER_ROLE_ID = roles.get("basic_member_role_id", 0)
         cls.BASIC_MEMBER_EXCLUDED_ROLES = frozenset(roles.get("basic_member_excluded_roles", []))
         cls.ELITE_EXCLUDE_ROLE_ID = roles.get("elite_exclude_role_id", 0)
+        raw_role_sync = roles.get("role_sync") or bot_cfg.get("role_sync") or {}
+        cls.ROLE_SYNC = raw_role_sync if isinstance(raw_role_sync, dict) else {}
 
         channels = bot_cfg.get("channels", {})
         cls.GUILD_ID = channels.get("guild_id", 0)
@@ -142,7 +152,7 @@ class Config:
             cls._load_all()
             return True
         except Exception as e:
-            log.error(f"Error reloading configs: {e}")
+            log.error(f"Error reloading configs: {e}", exc_info=True)
             return False
 
     @classmethod
@@ -186,14 +196,42 @@ class Config:
             cls.ELITE_ROLES = elites
             return True
         except Exception as e:
-            log.error(f"Error updating elite role IDs in elites.json: {e}")
+            log.error(f"Error updating elite role IDs in elites.json: {e}", exc_info=True)
+            return False
+
+    @classmethod
+    def update_bot_role_ids(cls, updates: dict[str, int]) -> bool:
+        """Persist newly created system role IDs into bot.json and refresh memory."""
+        if not updates:
+            return True
+        field_map = {
+            "stage_1": ("stage_1_id", "STAGE_1_ROLE_ID"),
+            "stage_2": ("stage_2_id", "STAGE_2_ROLE_ID"),
+            "basic_member": ("basic_member_role_id", "BASIC_MEMBER_ROLE_ID"),
+        }
+        try:
+            bot_data = cls._read_json("bot.json", {})
+            roles = bot_data.setdefault("roles", {})
+            for key, role_id in updates.items():
+                if key in field_map:
+                    json_key, attr_name = field_map[key]
+                    roles[json_key] = role_id
+                    setattr(cls, attr_name, role_id)
+            cls._write_json("bot.json", bot_data)
+            return True
+        except Exception as e:
+            log.error(f"Error updating system role IDs in bot.json: {e}", exc_info=True)
             return False
 
     @classmethod
     def validate(cls) -> str | None:
         if not cls.TOKEN:
             return "DISCORD_TOKEN is missing from .env"
-        if cls.STAGE_1_ROLE_ID == 0 or cls.STAGE_2_ROLE_ID == 0:
+        if not cls.DATABASE_URL:
+            return "DATABASE_URL is missing from .env"
+        s1_ok = cls.STAGE_1_ROLE_ID != 0 or isinstance(cls.ROLE_SYNC.get("stage_1"), dict)
+        s2_ok = cls.STAGE_2_ROLE_ID != 0 or isinstance(cls.ROLE_SYNC.get("stage_2"), dict)
+        if not s1_ok or not s2_ok:
             return "Role IDs are not set in config/bot.json"
         return None
 

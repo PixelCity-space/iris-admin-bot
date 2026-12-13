@@ -167,8 +167,8 @@ async def test_scenario_45_full_export_produces_complete_valid_json_and_summary(
     del now
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=25.0)
     await db.games.add_game_minutes(alice.id, guild.id, "WoW", 40.0)
-    await db.activity.log_membership_event(alice.id, guild.id, "JOIN")
-    await db.activity.log_role(alice.id, guild.id, "WoW", "ADDED")
+    await db.history.log_membership_event(alice.id, guild.id, "JOIN")
+    await db.history.log_role(alice.id, guild.id, "WoW", "ADDED")
 
     cog = ReportsCog(bot)
     inter = FakeInteraction(guild, owner)

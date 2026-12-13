@@ -8,7 +8,7 @@ from iris.bot import IrisBot
 from iris.config import Config
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.stats import StatsCog
-from iris.services.activity import VoiceSession
+from iris.services.voice_rules import VoiceSession
 from iris.ui.views import ModernEliteLogView, ModernElitesView, ModernLeaderboardView, ModernProfileView
 from tests.e2e.harness import FakeInteraction
 
@@ -319,7 +319,7 @@ async def test_scenario_29_elites_command_midweek_and_tab_switch(e2e_env, monkey
     lb_view = inter_tab.edits[0]["view"]
     assert isinstance(lb_view, ModernEliteLogView)
     lb_texts, lb_btns = _extract_view_texts_and_buttons(lb_view)
-    assert any("Bob" in t and "GOAT" in t for t in lb_texts)
+    assert any("Bob" in t and "Icon" in t for t in lb_texts)
     assert lb_btns["elites:leaderboard"].disabled is True
 
 
@@ -336,3 +336,52 @@ async def test_scenario_30_fresh_week_empty_elites_card_renders_valid_buttons(e2
     texts, btns = _extract_view_texts_and_buttons(view)
     assert len(texts) >= 3
     assert "elites:weekly" in btns and "elites:leaderboard" in btns
+
+
+async def test_spotlight_weekly_view_renders_role_badge_runner_up_and_countdown(e2e_env, monkeypatch):
+    bot, guild, db, _refs = e2e_env
+    r_spot = guild.add_role(6001, "Soundtrack", color=0x1DB954)
+    r_gg = guild.add_role(6002, "GodGamer", color=0xFFD700)
+    monkeypatch.setattr(
+        Config,
+        "ELITE_ROLES",
+        {
+            "spotify": {"role_id": r_spot.id, "name": "Soundtrack", "color": "0x1DB954"},
+            "godgamer": {"role_id": r_gg.id, "name": "GodGamer", "color": "0xFFD700"},
+        },
+    )
+
+    silur = guild.add_member(111, "silur", display_name="Silur")
+    shady = guild.add_member(222, "shady", display_name="Shady")
+    wednesday = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.timezone.utc)
+    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: wednesday)
+
+    today_d = datetime.date(2026, 12, 16)
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes, game_minutes) "
+            "VALUES ($1, $2, 0, $3, 210, 100), ($4, $2, 0, $3, 185, 100)",
+            silur.id, guild.id, today_d, shady.id,
+        )
+
+    cog = ElitesCog(bot)
+    inter = FakeInteraction(guild, shady)
+    await cog.elites.callback(cog, inter)
+
+    reply = inter.replies[0]
+    am = reply["allowed_mentions"]
+    assert am is not None and am.roles is False and am.users is False
+
+    view = reply["view"]
+    texts, _btns = _extract_view_texts_and_buttons(view)
+    joined = "\n".join(texts)
+
+    expected_close_ts = int(datetime.datetime(2026, 12, 21, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+    assert f"<t:{expected_close_ts}:R>" in joined
+    assert "12.14.–12.20." in joined
+    assert f"<@&{r_spot.id}>" in joined
+    assert "Silur" in joined and "210p" in joined
+    assert "Shady" in joined and "185p" in joined and "-25p" in joined
+    assert f"<@&{r_gg.id}>" in joined
+    assert "döntetlen" in joined
+

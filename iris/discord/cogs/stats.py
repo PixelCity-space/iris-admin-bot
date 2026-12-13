@@ -1,6 +1,3 @@
-import asyncio
-import datetime
-
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -9,7 +6,7 @@ from iris.config import Config, Messages, log
 from iris.discord.base import IrisCog
 from iris.rendering.charts import draw_user_activity_chart, render_chart_async
 from iris.ui.views import ModernLeaderboardView, ModernProfileView
-from iris.utils import ensure_utc, utc_now, utc_today
+from iris.utils import ensure_utc, utc_now
 
 
 class StatsCog(IrisCog):
@@ -41,33 +38,24 @@ class StatsCog(IrisCog):
             await interaction.followup.send(Messages.ERR_STATS_LOAD.format(e=e), ephemeral=True)
 
     async def _prepare_profile(self, interaction, target_user, main_id, timeframe="me"):
-        tf_norm = "alltime" if timeframe == "me" else timeframe
-        window_days = max(7, Config.SOCIAL_STATS_DAYS)
-        profile, social, partners, top_games, avg_voice, window_rows = await asyncio.gather(
-            self.engine.get_user_profile(
-                interaction.guild,
-                target_user,
-                timeframe=tf_norm,
-                live_voice_sessions=self.bot.voice_tracker.active_sessions,
-            ),
-            self.db.activity.get_user_social_stats(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
-            self.db.voice.get_top_voice_partners(main_id, interaction.guild_id, days=Config.SOCIAL_STATS_DAYS),
-            self.db.games.get_user_top_games(main_id, interaction.guild_id, limit=3),
-            self.db.voice.get_user_average_voice_duration(main_id, interaction.guild_id),
-            self.db.activity.get_user_daily_stats_window(main_id, interaction.guild_id, days=window_days),
+        bundle = await self.engine.get_full_profile_bundle(
+            interaction.guild,
+            target_user,
+            live_voice_sessions=self.bot.voice_tracker.active_sessions,
+            social_days=Config.SOCIAL_STATS_DAYS,
+            chart_days=7,
         )
-
+        profile = bundle["profile"]
         if not profile:
             return None, None
         user = profile.user
         joined_at = profile.joined_at
-
-        today = utc_today()
-        social_cutoff = today - datetime.timedelta(days=Config.SOCIAL_STATS_DAYS)
-        chart_cutoff = today - datetime.timedelta(days=7)
-
-        monthly_messages = sum((r["messages"] or 0) for r in window_rows if r["date"] >= social_cutoff)
-        avg_daily = monthly_messages / Config.SOCIAL_STATS_DAYS
+        social = bundle["social"]
+        partners = bundle["partners"]
+        top_games = bundle["top_games"]
+        avg_voice = bundle["avg_voice"]
+        avg_daily = bundle["monthly_messages"] / Config.SOCIAL_STATS_DAYS
+        daily_activity = bundle["daily_activity"]
 
         now_utc = utc_now()
         tenure_days = (now_utc - ensure_utc(joined_at)).days if joined_at else 0
@@ -75,21 +63,6 @@ class StatsCog(IrisCog):
 
         chart_file = None
         chart_url = None
-        daily_activity = [
-            (r["date"], r["points"], r["voice"])
-            for r in window_rows
-            if r["date"] >= chart_cutoff
-        ]
-
-        session_key = (interaction.guild_id, main_id)
-        if daily_activity and session_key in self.bot.voice_tracker.active_sessions:
-            d_str, d_points, d_voice = daily_activity[-1]
-            sess = self.bot.voice_tracker.active_sessions[session_key]
-            start = ensure_utc(sess.started_at)
-            live_mins = max(0.0, (now_utc - start).total_seconds() / 60)
-            live_points = live_mins * sess.multiplier
-            daily_activity[-1] = (d_str, d_points + live_points, d_voice + live_mins)
-
         if daily_activity:
             chart_buf = await render_chart_async(
                 draw_user_activity_chart,
@@ -179,8 +152,8 @@ class StatsCog(IrisCog):
                     await interaction.followup.send(msg, ephemeral=True)
                 else:
                     await interaction.response.send_message(msg, ephemeral=True)
-            except discord.HTTPException:
-                pass
+            except discord.HTTPException as resp_err:
+                log.warning(f"Failed to send stats error response for '{custom_id}': {resp_err}")
 
 
 async def setup(bot):

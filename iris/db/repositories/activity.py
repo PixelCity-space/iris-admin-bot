@@ -1,6 +1,7 @@
-"""Repository for user activity, daily stats, social interactions, and membership/role logs."""
+"""Repository for user activity, daily stats, leaderboards, and reaction interactions."""
 
 import datetime
+from typing import Any
 
 from iris.config import Config
 from iris.db.base import BaseRepository
@@ -220,6 +221,143 @@ class ActivityRepository(BaseRepository):
             rows = await conn.fetch("SELECT * FROM user_activity WHERE guild_id = $1", guild_id)
             return {r["user_id"]: dict(r) for r in rows}
 
+    async def get_guild_export_users(self, guild_id: int) -> dict[int, dict]:
+        """Fetch only the user_activity columns required by ServerExporter."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("""
+                SELECT user_id, last_active, returned_at, message_count, reaction_count, voice_minutes
+                FROM user_activity WHERE guild_id = $1
+            """, guild_id)
+            return {r["user_id"]: dict(r) for r in rows}
+
+    async def clear_returned_at_batch(self, guild_id: int, user_ids: list[int]) -> None:
+        """Clear returned_at for multiple guild users in a single query."""
+        if not user_ids:
+            return
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE user_activity SET returned_at = NULL WHERE guild_id = $1 AND user_id = ANY($2::bigint[])",
+                guild_id,
+                list(user_ids),
+            )
+
+    async def get_user_profile_bundle(
+        self,
+        user_id: int,
+        guild_id: int,
+        social_days: int = 30,
+        chart_days: int = 7,
+        excluded_user_ids: list[int] | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch all data needed for /me on a single pooled connection without duplicate daily_stats scans."""
+        excluded = list(excluded_user_ids or [])
+        today = utc_today()
+        window_days = max(social_days, chart_days)
+        window_cutoff = today - datetime.timedelta(days=window_days)
+        social_cutoff_date = today - datetime.timedelta(days=social_days)
+        chart_cutoff_date = today - datetime.timedelta(days=chart_days)
+        social_cutoff_dt = to_naive_utc(utc_now() - datetime.timedelta(days=social_days))
+
+        async with self.pool.acquire() as conn:
+            u_row = await conn.fetchrow(
+                "SELECT * FROM user_activity WHERE user_id = $1 AND guild_id = $2",
+                user_id,
+                guild_id,
+            )
+            if not u_row:
+                return None
+
+            rank = await conn.fetchval("""
+                WITH target AS (
+                    SELECT points_total FROM user_activity
+                    WHERE user_id = $2 AND guild_id = $1 AND NOT (user_id = ANY($3::bigint[]))
+                )
+                SELECT CASE WHEN EXISTS (SELECT 1 FROM target)
+                    THEN 1 + (
+                        SELECT COUNT(*) FROM user_activity
+                        WHERE guild_id = $1
+                          AND NOT (user_id = ANY($3::bigint[]))
+                          AND points_total > (SELECT points_total FROM target)
+                    )
+                    ELSE NULL END
+            """, guild_id, user_id, excluded)
+
+            rx_row = await conn.fetchrow("""
+                WITH rx AS (
+                    SELECT emoji, target_user_id
+                    FROM reaction_history
+                    WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
+                )
+                SELECT
+                    (SELECT emoji FROM rx GROUP BY emoji ORDER BY COUNT(*) DESC LIMIT 1) AS top_emoji,
+                    (SELECT target_user_id FROM rx GROUP BY target_user_id ORDER BY COUNT(*) DESC LIMIT 1) AS top_target
+            """, user_id, guild_id, social_cutoff_dt)
+
+            partners = await conn.fetch("""
+                SELECT user_id2 as partner_id, SUM(overlap_minutes) as overlap
+                FROM voice_overlaps
+                WHERE user_id1 = $1 AND guild_id = $2 AND date >= $3
+                GROUP BY user_id2 ORDER BY overlap DESC LIMIT 10
+            """, user_id, guild_id, social_cutoff_date)
+
+            top_games = await conn.fetch("""
+                SELECT role_name as name, total_minutes as minutes
+                FROM game_activity
+                WHERE user_id = $1 AND guild_id = $2 AND total_minutes > 0
+                ORDER BY total_minutes DESC LIMIT 3
+            """, user_id, guild_id)
+
+            avg_voice = await conn.fetchval("""
+                SELECT AVG(duration_minutes) FROM voice_sessions
+                WHERE user_id = $1 AND guild_id = $2
+            """, user_id, guild_id) or 0
+
+            ds_rows = await conn.fetch("""
+                SELECT date, channel_id, SUM(messages) as messages, SUM(points) as points, SUM(voice_minutes) as voice
+                FROM daily_stats
+                WHERE user_id = $1 AND guild_id = $2 AND date >= $3
+                GROUP BY date, channel_id ORDER BY date ASC
+            """, user_id, guild_id, window_cutoff)
+
+        monthly_messages = 0
+        channel_points: dict[int, float] = {}
+        daily_totals: dict[datetime.date, list[float]] = {}
+
+        for r in ds_rows:
+            d = r["date"]
+            pts = float(r["points"] or 0.0)
+            if d >= social_cutoff_date:
+                monthly_messages += int(r["messages"] or 0)
+                cid = r["channel_id"]
+                if cid and cid != 0:
+                    channel_points[cid] = channel_points.get(cid, 0.0) + pts
+            if d >= chart_cutoff_date:
+                bucket = daily_totals.get(d)
+                v_mins = float(r["voice"] or 0.0)
+                if bucket is None:
+                    daily_totals[d] = [pts, v_mins]
+                else:
+                    bucket[0] += pts
+                    bucket[1] += v_mins
+
+        top_channel = max(channel_points, key=channel_points.get) if channel_points else None
+        daily_activity = [(d, vals[0], vals[1]) for d, vals in daily_totals.items()]
+
+        return {
+            "u_raw": dict(u_row),
+            "rank": rank,
+            "social": {
+                "top_emoji": rx_row["top_emoji"] if rx_row else None,
+                "top_target": rx_row["top_target"] if rx_row else None,
+                "top_channel": top_channel,
+            },
+            "partners": partners,
+            "top_games": top_games,
+            "avg_voice": avg_voice,
+            "monthly_messages": monthly_messages,
+            "daily_activity": daily_activity,
+        }
+
     async def get_user_daily_activity(self, user_id: int, guild_id: int, days: int = 7):
         cutoff_date = utc_today() - datetime.timedelta(days=days)
         async with self.pool.acquire() as conn:
@@ -371,48 +509,6 @@ class ActivityRepository(BaseRepository):
                 "top_target": row["top_target"] if row else None,
                 "top_channel": row["top_channel"] if row else None,
             }
-
-    async def log_membership_event(self, user_id: int, guild_id: int, action: str, timestamp=None) -> None:
-        ts = to_naive_utc(timestamp or utc_now())
-        async with self.pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO membership_history (user_id, guild_id, action, timestamp)
-                VALUES ($1, $2, $3, $4)
-            """, user_id, guild_id, action, ts)
-
-    async def get_membership_logs(self, guild_id: int, limit: int = 300):
-        async with self.pool.acquire() as conn:
-            return await conn.fetch("""
-                SELECT user_id, action, timestamp FROM membership_history
-                WHERE guild_id = $1 ORDER BY timestamp DESC LIMIT $2
-            """, guild_id, limit)
-
-    async def log_role(self, user_id: int, guild_id: int, role_name: str, action: str = "ADDED", timestamp=None) -> None:
-        ts = to_naive_utc(timestamp or utc_now())
-        async with self.pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO role_history (user_id, guild_id, role_name, action, timestamp)
-                VALUES ($1, $2, $3, $4, $5)
-            """, user_id, guild_id, role_name, action, ts)
-
-    async def log_roles_batch(self, records: list[tuple[int, int, str, str]]) -> None:
-        """Batch-insert (user_id, guild_id, role_name, action) role history rows."""
-        if not records:
-            return
-        ts = to_naive_utc(utc_now())
-        params = [(uid, gid, role_name, action, ts) for uid, gid, role_name, action in records]
-        async with self.pool.acquire() as conn:
-            await conn.executemany("""
-                INSERT INTO role_history (user_id, guild_id, role_name, action, timestamp)
-                VALUES ($1, $2, $3, $4, $5)
-            """, params)
-
-    async def get_role_history(self, guild_id: int, limit: int = 300):
-        async with self.pool.acquire() as conn:
-            return await conn.fetch("""
-                SELECT user_id, role_name, action, timestamp FROM role_history
-                WHERE guild_id = $1 ORDER BY timestamp DESC LIMIT $2
-            """, guild_id, limit)
 
     async def log_reaction_interaction(
         self, user_id: int, target_user_id: int, guild_id: int, channel_id: int, message_id: int, emoji: str

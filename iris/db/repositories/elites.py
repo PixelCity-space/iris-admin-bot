@@ -1,5 +1,7 @@
 """Repository for weekly Elite standings and win history."""
 
+import heapq
+
 from iris.config import Config
 from iris.db.base import BaseRepository
 
@@ -37,13 +39,13 @@ class ElitesRepository(BaseRepository):
             )
 
         def _top_by(metric: str) -> list[tuple[int, float | int]]:
-            eligible = [r for r in daily_rows if (r[metric] or 0) > 0]
-            ranked = sorted(
+            eligible = (r for r in daily_rows if (r[metric] or 0) > 0)
+            ranked = heapq.nlargest(
+                50,
                 eligible,
                 key=lambda r: (r[metric], r["total_points"], -r["user_id"]),
-                reverse=True,
             )
-            return [(r["user_id"], r[metric]) for r in ranked[:50]]
+            return [(r["user_id"], r[metric]) for r in ranked]
 
         return {
             "spotify": _top_by("spotify"),
@@ -132,4 +134,39 @@ class ElitesRepository(BaseRepository):
                 "streamer": (row["streamer"] or 0) if row else 0,
                 "media": (row["media"] or 0) if row else 0,
             }
+
+    async def get_elite_role_state(self, guild_id: int) -> dict[str, int]:
+        """Return {category_key: role_id} for bot-managed elite roles in a guild."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT category_key, role_id FROM elite_role_state WHERE guild_id = $1",
+                guild_id,
+            )
+            return {r["category_key"]: int(r["role_id"]) for r in rows}
+
+    async def upsert_elite_role_states_batch(self, guild_id: int, states: dict[str, int]) -> None:
+        """Persist {category_key: role_id} mappings for bot-managed elite roles."""
+        if not states:
+            return
+        records = [(guild_id, key, int(rid)) for key, rid in states.items()]
+        async with self.pool.acquire() as conn:
+            await conn.executemany(
+                """
+                INSERT INTO elite_role_state (guild_id, category_key, role_id)
+                VALUES ($1, $2, $3)
+                ON CONFLICT(guild_id, category_key) DO UPDATE SET role_id = EXCLUDED.role_id
+                """,
+                records,
+            )
+
+    async def delete_elite_role_states_batch(self, guild_id: int, category_keys: list[str]) -> None:
+        """Remove retired category_key entries from elite_role_state."""
+        if not category_keys:
+            return
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM elite_role_state WHERE guild_id = $1 AND category_key = ANY($2::text[])",
+                guild_id,
+                list(category_keys),
+            )
 

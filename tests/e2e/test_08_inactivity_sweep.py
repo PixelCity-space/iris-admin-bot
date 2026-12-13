@@ -111,7 +111,7 @@ async def test_scenario_59_leave_and_rejoin_preserves_earliest_joined_at_on_read
 
     row = await db.activity.get_user_data(dan.id, guild.id)
     assert row["joined_at"].date() == orig_join.date()
-    logs = await db.activity.get_membership_logs(guild.id, limit=10)
+    logs = await db.history.get_membership_logs(guild.id, limit=10)
     actions = [r["action"] for r in logs if r["user_id"] == dan.id]
     assert actions.count("JOIN") == 2 and actions.count("LEAVE") == 1
 

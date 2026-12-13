@@ -9,6 +9,7 @@ from iris.config import Config, log
 from iris.discord.checks import is_loggable_user
 
 _LIVE_ARCHIVE_BATCH_SIZE = 25
+_MAX_PENDING_ARCHIVE_MESSAGES = 2000
 
 
 class ArchiveCog(commands.Cog):
@@ -21,6 +22,7 @@ class ArchiveCog(commands.Cog):
         self._guild_sync_states: dict[int, dict[int, dict]] = {}
         self._pending_messages: list[tuple] = []
         self._flush_lock = asyncio.Lock()
+        self._flush_task: asyncio.Task | None = None
 
     async def _save_sync_state(
         self, guild_id: int, channel_id: int, oldest_message_id: int | None, is_completed: bool
@@ -48,9 +50,20 @@ class ArchiveCog(commands.Cog):
         if self._pending_messages:
             try:
                 loop = asyncio.get_running_loop()
-                loop.create_task(self.flush_pending_messages())
+                task = loop.create_task(self.flush_pending_messages())
+                task.add_done_callback(self._log_flush_task_error)
             except RuntimeError:
-                pass
+                log.warning(
+                    f"ArchiveCog unloaded without running event loop; {len(self._pending_messages)} buffered messages were not flushed."
+                )
+
+    @staticmethod
+    def _log_flush_task_error(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.error(f"Unhandled error in archive flush task: {exc}", exc_info=exc)
 
     async def flush_pending_messages(self) -> None:
         """Flush buffered live messages to PostgreSQL in a single batch."""
@@ -59,10 +72,18 @@ class ArchiveCog(commands.Cog):
                 return
             batch = self._pending_messages
             self._pending_messages = []
-        try:
-            await self.db.archive.insert_messages_batch(batch)
-        except Exception as e:
-            log.error(f"Error flushing {len(batch)} archived messages: {e}", exc_info=True)
+            try:
+                await self.db.archive.insert_messages_batch(batch)
+            except Exception as e:
+                restored = batch + self._pending_messages
+                if len(restored) > _MAX_PENDING_ARCHIVE_MESSAGES:
+                    dropped = len(restored) - _MAX_PENDING_ARCHIVE_MESSAGES
+                    restored = restored[dropped:]
+                    log.error(
+                        f"Archive buffer exceeded {_MAX_PENDING_ARCHIVE_MESSAGES} after flush failure; dropped {dropped} oldest messages."
+                    )
+                self._pending_messages = restored
+                log.error(f"Error flushing {len(batch)} archived messages (re-queued): {e}", exc_info=True)
 
     @tasks.loop(seconds=2.0)
     async def flush_archive_loop(self):
@@ -206,12 +227,18 @@ class ArchiveCog(commands.Cog):
             )
             if self.flush_archive_loop.is_running():
                 self._pending_messages.append(record)
-                if len(self._pending_messages) >= _LIVE_ARCHIVE_BATCH_SIZE:
-                    await self.flush_pending_messages()
+                if len(self._pending_messages) >= _LIVE_ARCHIVE_BATCH_SIZE and (
+                    self._flush_task is None or self._flush_task.done()
+                ):
+                    self._flush_task = asyncio.create_task(self.flush_pending_messages())
+                    self._flush_task.add_done_callback(self._log_flush_task_error)
             else:
                 await self.db.archive.insert_message(*record)
         except Exception as e:
-            log.error(f"Error archiving message {message.id}: {e}", exc_info=True)
+            log.error(
+                f"Error archiving message {message.id} (guild={message.guild.id}, channel={message.channel.id}): {e}",
+                exc_info=True,
+            )
 
 
 async def setup(bot):

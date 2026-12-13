@@ -14,6 +14,8 @@ class LoggingCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.db = bot.db
+        self._warned_missing_channels: set[tuple[str, int]] = set()
+        self._warned_missing_audit_perm: set[int] = set()
 
     def get_log_channel(self, event_name: str):
         if not Config.LOGGING.get("enabled", False):
@@ -24,7 +26,18 @@ class LoggingCog(commands.Cog):
             return None
 
         channel_id = event_cfg.get("channel_id") or Config.LOGGING.get("global_channel_id")
-        return self.bot.get_channel(int(channel_id)) if channel_id else None
+        if not channel_id:
+            return None
+        cid = int(channel_id)
+        channel = self.bot.get_channel(cid)
+        if channel is None:
+            warn_key = (event_name, cid)
+            if warn_key not in self._warned_missing_channels:
+                self._warned_missing_channels.add(warn_key)
+                log.warning(f"Audit log channel {cid} for event '{event_name}' not found in bot cache.")
+        else:
+            self._warned_missing_channels.discard((event_name, cid))
+        return channel
 
     @staticmethod
     async def _send_embed(channel, embed: discord.Embed) -> None:
@@ -84,7 +97,11 @@ class LoggingCog(commands.Cog):
         max_age_seconds: int = 15,
     ) -> dict[int, object]:
         if not guild.me or not guild.me.guild_permissions.view_audit_log:
+            if guild.id not in self._warned_missing_audit_perm:
+                self._warned_missing_audit_perm.add(guild.id)
+                log.warning(f"Missing view_audit_log permission in {guild.name} ({guild.id}); audit moderator lookups skipped.")
             return {}
+        self._warned_missing_audit_perm.discard(guild.id)
         if target_ids is not None and not target_ids:
             return {}
         limit = max(5, len(target_ids) + 5) if target_ids is not None else 5

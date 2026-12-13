@@ -45,11 +45,8 @@ class IrisBot(commands.Bot):
         cogs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "discord", "cogs")
         for filename in sorted(os.listdir(cogs_dir)):
             if filename.endswith(".py") and filename != "__init__.py":
-                try:
-                    await self.load_extension(f"iris.discord.cogs.{filename[:-3]}")
-                    log.info(f"Loaded extension: {filename}")
-                except Exception as e:
-                    log.error(f"Failed to load extension {filename}: {e}", exc_info=True)
+                await self.load_extension(f"iris.discord.cogs.{filename[:-3]}")
+                log.info(f"Loaded extension: {filename}")
 
         log.info(f"Extensions loaded. Use {Config.PREFIX}sync{Config.SUFFIX} to propagate slash commands.")
 
@@ -73,6 +70,23 @@ class IrisBot(commands.Bot):
                 await interaction.response.send_message(msg, ephemeral=True)
         except discord.HTTPException as resp_err:
             log.warning(f"Failed to send error response for app command: {resp_err}")
+
+    async def on_error(self, event_method: str, *args, **kwargs) -> None:
+        log.error(f"Unhandled exception in Discord event '{event_method}'", exc_info=True)
+
+    async def on_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
+        if isinstance(error, commands.CommandNotFound):
+            return
+        if isinstance(error, commands.CheckFailure):
+            log.warning(
+                f"Prefix command check failed for '{ctx.command}' by {ctx.author} ({ctx.author.id}) in {getattr(ctx.guild, 'id', 'DM')}: {error}"
+            )
+            return
+        orig = getattr(error, "original", error)
+        log.error(
+            f"Unhandled error in prefix command '{ctx.command}' by {ctx.author} ({ctx.author.id}): {orig}",
+            exc_info=(type(orig), orig, orig.__traceback__),
+        )
 
     async def close(self):
         archive_cog = self.get_cog("ArchiveCog")

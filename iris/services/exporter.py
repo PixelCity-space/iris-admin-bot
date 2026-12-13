@@ -343,17 +343,16 @@ class ServerExporter:
         if "logs" in include:
             meta["logs_days"] = days
         payload: dict[str, Any] = {"meta": meta}
-        summary: dict[str, int] = meta["summary"]
 
-        if "server" in include:
-            server_data, server_counts = build_server_section(guild)
+        if "server" in include and include == {"server"}:
+            server_data, server_counts = await asyncio.to_thread(build_server_section, guild)
             payload["server"] = server_data
-            summary.update(server_counts)
-
+            meta["summary"].update(server_counts)
+            return payload
         # Fetch all needed database datasets concurrently across requested sections.
         tasks: dict[str, Any] = {}
         if "members" in include:
-            tasks["guild_data"] = self.db.activity.get_all_guild_data(guild.id)
+            tasks["guild_data"] = self.db.activity.get_guild_export_users(guild.id)
         if "games" in include:
             tasks["monthly_stats"] = self.db.games.get_game_stats_report(guild.id, "monthly")
             tasks["alltime_stats"] = self.db.games.get_game_stats_report(guild.id, "alltime")
@@ -361,8 +360,8 @@ class ServerExporter:
         if "logs" in include:
             limit = Config.REPORT_LOG_LIMIT
             tasks["streams"] = self.db.voice.get_stream_history(guild.id, days=days)
-            tasks["membership"] = self.db.activity.get_membership_logs(guild.id, limit=limit)
-            tasks["game_roles"] = self.db.activity.get_role_history(guild.id, limit=limit)
+            tasks["membership"] = self.db.history.get_membership_logs(guild.id, limit=limit)
+            tasks["game_roles"] = self.db.history.get_role_history(guild.id, limit=limit)
 
         results: dict[str, Any] = {}
         if tasks:
@@ -370,8 +369,34 @@ class ServerExporter:
             values = await asyncio.gather(*tasks.values())
             results = dict(zip(keys, values, strict=True))
 
+        active_sessions = self.voice_tracker.active_sessions if self.voice_tracker else {}
+        return await asyncio.to_thread(
+            self._assemble_payload,
+            guild,
+            payload,
+            include,
+            results,
+            active_sessions,
+            now,
+        )
+
+    @staticmethod
+    def _assemble_payload(
+        guild: discord.Guild,
+        payload: dict[str, Any],
+        include: set[str],
+        results: dict[str, Any],
+        active_sessions: dict[tuple[int, int], Any],
+        now: datetime.datetime,
+    ) -> dict[str, Any]:
+        summary: dict[str, int] = payload["meta"]["summary"]
+
+        if "server" in include:
+            server_data, server_counts = build_server_section(guild)
+            payload["server"] = server_data
+            summary.update(server_counts)
+
         if "members" in include:
-            active_sessions = self.voice_tracker.active_sessions if self.voice_tracker else {}
             members_data, member_counts = build_members_section(
                 guild,
                 results["guild_data"],
@@ -403,6 +428,17 @@ class ServerExporter:
             summary.update(log_counts)
 
         return payload
+
+    async def build_export_with_json(
+        self,
+        guild: discord.Guild,
+        section: str = "all",
+        days: int = 30,
+    ) -> tuple[dict[str, Any], str]:
+        """Build export payload and serialize JSON off the event loop in one thread hop."""
+        payload = await self.build_export(guild, section=section, days=days)
+        json_text = await asyncio.to_thread(self.to_json_text, payload)
+        return payload, json_text
 
     @staticmethod
     def to_json_text(payload: dict[str, Any]) -> str:

@@ -11,6 +11,7 @@ import aiohttp
 from PIL import Image, ImageDraw, ImageFont
 
 from iris.config import Config, log
+from iris.utils import is_hex_color
 
 _REMOTE_IMAGE_TTL_SECONDS = 300.0
 _REMOTE_IMAGE_CACHE: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
@@ -96,11 +97,6 @@ def hex_to_rgba(hex_color, default=(255, 255, 255, 255)):
     except ValueError:
         pass
     return default
-
-
-def _is_hex_color(value: str) -> bool:
-    stripped = value.lstrip("#")
-    return len(stripped) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in stripped)
 
 
 @lru_cache(maxsize=16)
@@ -233,11 +229,20 @@ def _fit_text(
         tw, th = _measure_text(draw, text, font, size)
 
     if tw > max_width and text:
-        trimmed = text
-        while trimmed and tw > max_width:
-            trimmed = trimmed[:-1]
-            tw, th = _measure_text(draw, f"{trimmed}...", font, size)
-        text = f"{trimmed}..."
+        lo, hi = 0, len(text)
+        best_text = "..."
+        best_w, best_h = _measure_text(draw, best_text, font, size)
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            candidate = f"{text[:mid]}..."
+            cw, ch = _measure_text(draw, candidate, font, size)
+            if cw <= max_width:
+                best_text = candidate
+                best_w, best_h = cw, ch
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        text, tw, th = best_text, best_w, best_h
 
     return text, font, tw, th
 
@@ -355,7 +360,7 @@ async def get_welcome_card(
 
     if bg_urls:
         bg_choice = str(random.choice(bg_urls)).strip()
-        if _is_hex_color(bg_choice):
+        if is_hex_color(bg_choice):
             color_str = bg_choice if bg_choice.startswith("#") else f"#{bg_choice}"
             solid_color_rgba = hex_to_rgba(color_str, (40, 40, 40, 255))
         elif bg_choice.startswith(("http://", "https://")):

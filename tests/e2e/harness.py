@@ -322,6 +322,7 @@ class FakeRole:
         self.permissions = permissions or discord.Permissions.none()
         self.hoist = False
         self.mentionable = False
+        self.managed = False
         self._is_default = is_default
 
     def is_default(self) -> bool:
@@ -347,6 +348,15 @@ class FakeRole:
             self.name = name
         if color is not None:
             self.color = color
+
+    async def delete(self, *, reason: str | None = None):
+        bot_member = self.guild.me
+        if not bot_member or not bot_member.guild_permissions.manage_roles:
+            raise _forbidden("Missing manage_roles")
+        if self.position >= bot_member.top_role.position:
+            raise _forbidden("Role hierarchy too high")
+        if self in self.guild.roles:
+            self.guild.roles.remove(self)
 
 
 class FakeVoiceState:
@@ -706,8 +716,24 @@ class FakeFollowup:
     def __init__(self, interaction: "FakeInteraction"):
         self._interaction = interaction
 
-    async def send(self, content: str | None = None, *, embed=None, file=None, view=None, ephemeral: bool = False):
-        payload = {"content": content, "embed": embed, "file": file, "view": view, "ephemeral": ephemeral}
+    async def send(
+        self,
+        content: str | None = None,
+        *,
+        embed=None,
+        file=None,
+        view=None,
+        ephemeral: bool = False,
+        allowed_mentions=None,
+    ):
+        payload = {
+            "content": content,
+            "embed": embed,
+            "file": file,
+            "view": view,
+            "ephemeral": ephemeral,
+            "allowed_mentions": allowed_mentions,
+        }
         self._interaction.replies.append(payload)
 
 
@@ -734,8 +760,22 @@ class FakeInteraction:
         self.replies: list[dict[str, Any]] = []
         self.edits: list[dict[str, Any]] = []
 
-    async def edit_original_response(self, *, content=None, embed=None, view=None, attachments=None):
-        payload = {"content": content, "embed": embed, "view": view, "attachments": attachments}
+    async def edit_original_response(
+        self,
+        *,
+        content=None,
+        embed=None,
+        view=None,
+        attachments=None,
+        allowed_mentions=None,
+    ):
+        payload = {
+            "content": content,
+            "embed": embed,
+            "view": view,
+            "attachments": attachments,
+            "allowed_mentions": allowed_mentions,
+        }
         self.edits.append(payload)
 
 
@@ -865,6 +905,7 @@ def apply_default_test_config(monkeypatch, guild: FakeGuild) -> dict[str, Any]:
     monkeypatch.setattr(Config, "STAGE_2_ROLE_ID", r_s2.id)
     monkeypatch.setattr(Config, "ELITE_EXCLUDE_ROLE_ID", r_s1.id)
     monkeypatch.setattr(Config, "BASIC_MEMBER_ROLE_ID", r_basic.id)
+    monkeypatch.setattr(Config, "ROLE_SYNC", {})
     monkeypatch.setattr(Config, "BASIC_MEMBER_EXCLUDED_ROLES", [r_excluded_basic.id])
     monkeypatch.setattr(Config, "BASIC_MEMBER_THRESHOLD_MINS", 15)
     monkeypatch.setattr(Config, "STAGE_1_DAYS", 14)
@@ -885,7 +926,20 @@ def apply_default_test_config(monkeypatch, guild: FakeGuild) -> dict[str, Any]:
                 Config.ELITE_ROLES[key]["role_id"] = role_id
         return True
 
+    def _safe_update_bot_roles(updates: dict[str, int]) -> bool:
+        key_to_attr = {
+            "stage_1": "STAGE_1_ROLE_ID",
+            "stage_2": "STAGE_2_ROLE_ID",
+            "basic_member": "BASIC_MEMBER_ROLE_ID",
+        }
+        for key, role_id in updates.items():
+            attr = key_to_attr.get(key)
+            if attr:
+                setattr(Config, attr, role_id)
+        return True
+
     monkeypatch.setattr(Config, "update_elite_role_ids", _safe_update_elite_roles)
+    monkeypatch.setattr(Config, "update_bot_role_ids", _safe_update_bot_roles)
     monkeypatch.setattr(Config, "WELCOME", {
         "enabled": True,
         "mode": "image",

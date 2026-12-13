@@ -21,12 +21,12 @@
     },
     "welcome": {
         "channel_id": 1443262674166222959,
-        "greeting": "Hello {user.mention}, üdv a {guild.name} szerveren!",
-        "card_main_text": "{user.name} csatlakozott a szerverhez!",
-        "card_sub_text": "Ő a {member_count}. tag",
-        "title": "Üdvözlünk a szerveren!",
-        "description": "{user.mention} éppen most csatlakozott. Érezd jól magad nálunk!",
-        "footer_text": "{guild.name} • {member_count} tag",
+        "greeting": "Új arc a városban: {user.mention}. Nézz körül, aztán ugorj be valamelyik szobába.",
+        "card_main_text": "{user.name} becsekkolt",
+        "card_sub_text": "#{member_count} a PixelCity-ben",
+        "title": "Új arc a városban",
+        "description": "{user.mention} megérkezett. Nézz körül, aztán ugorj be valamelyik szobába.",
+        "footer_text": "{guild.name} • #{member_count}",
         "images": [
             "0c0d10"
         ],
@@ -34,12 +34,12 @@
     },
     "leave": {
         "channel_id": 1443262674166222959,
-        "greeting": "{user.name} elhagyott minket... 😢",
-        "card_main_text": "{user.name} kilépett",
-        "card_sub_text": "Már csak {member_count} tag maradt",
-        "title": "Búcsúzunk...",
-        "description": "{user.name} elhagyta a szervert. Hiányozni fogsz!",
-        "footer_text": "{guild.name} • {member_count} tag maradt",
+        "greeting": "{user.name} lelépett. Több hely marad a pultnál.",
+        "card_main_text": "{user.name} elment",
+        "card_sub_text": "{member_count} fő maradt",
+        "title": "{user.name} lelépett",
+        "description": "{user.name} elhagyta a szervert. Több hely marad a pultnál.",
+        "footer_text": "{guild.name} • {member_count} fő maradt",
         "images": [
             "0c0d10"
         ],
@@ -47,12 +47,12 @@
     },
     "boost": {
         "channel_id": 1442726320655302686,
-        "greeting": "{user.mention} rálőtt egy boostot a szerverre! 🚀",
-        "card_main_text": "{user.name} boostolta a szervert!",
-        "card_sub_text": "Ez a {boost_count}. boost a szerveren",
-        "title": "Új szerver boost! 💎",
-        "description": "{user.mention} éppen most boostolta a szervert! Köszönjük szépen a támogatást!",
-        "footer_text": "Aktuális boostok: {boost_count} (Szint: {boost_tier})",
+        "greeting": "{user.mention} bedobott egy boostot. Köszi, felírtam.",
+        "card_main_text": "{user.name} boostolt",
+        "card_sub_text": "{boost_count}. boost • Szint {boost_tier}",
+        "title": "Szerver boost",
+        "description": "{user.mention} bedobott egy boostot. Köszi, felírtam.",
+        "footer_text": "{boost_count}. boost • Szint {boost_tier}",
         "card_sub_color": "#f47fff",
         "avatar_ring_color": "#f47fff",
         "images": [

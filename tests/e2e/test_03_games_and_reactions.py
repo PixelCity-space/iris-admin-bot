@@ -29,7 +29,7 @@ async def test_scenario_13_tracked_game_substring_maps_to_role(e2e_env):
 
     assert r_wow in alice.roles
     assert (alice.id, guild.id, "WoW") in bot.tracker.active_sessions
-    role_logs = await db.activity.get_role_history(guild.id, limit=10)
+    role_logs = await db.history.get_role_history(guild.id, limit=10)
     assert any(r["role_name"] == "WoW" and r["action"] == "ADDED" for r in role_logs)
 
 

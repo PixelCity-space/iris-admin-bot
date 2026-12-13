@@ -5,8 +5,8 @@ import aiohttp
 import discord
 
 from iris.config import Config, log
-from iris.rendering.cards import _is_hex_color, get_welcome_card
-from iris.utils import parse_color, utc_now
+from iris.rendering.cards import get_welcome_card
+from iris.utils import is_hex_color, parse_color, utc_now
 
 
 class NotificationService:
@@ -84,6 +84,7 @@ class NotificationService:
 
         channel_id = config.get("channel_id")
         if not channel_id:
+            log.warning(f"Notification enabled in {member.guild.name} ({member.guild.id}) but channel_id is not configured.")
             return
 
         channel = member.guild.get_channel(channel_id)
@@ -196,7 +197,7 @@ class NotificationService:
                 img_choice = images.strip()
 
             attachment_file = None
-            if img_choice and not _is_hex_color(img_choice):
+            if img_choice and not is_hex_color(img_choice):
                 if img_choice.startswith(("http://", "https://")):
                     embed.set_image(url=img_choice)
                 else:

@@ -1,33 +1,17 @@
+"""Reaction-role and button-role panel synchronization and interaction Cog."""
+
 import asyncio
 import copy
 import re
 
 import discord
 from discord.ext import commands
-from discord.ui import ActionRow, Container, LayoutView, MediaGallery, Section, Separator, TextDisplay, Thumbnail
 
 from iris.config import Config, Messages, log
-from iris.utils import parse_color
-
-
-class ReactionRoleButton(discord.ui.Button):
-    def __init__(self, role_id: int, label: str = None, emoji: str = None, style: discord.ButtonStyle = discord.ButtonStyle.secondary):
-        super().__init__(style=style, label=label, emoji=emoji, custom_id=f"rr_btn:{role_id}")
+from iris.ui.panels import build_reaction_role_panel_view, normalize_component_tree
 
 
 class ReactionRolesCog(commands.Cog):
-    CLASS_STYLE_MAP = {
-        "primary": discord.ButtonStyle.primary,
-        "secondary": discord.ButtonStyle.secondary,
-        "success": discord.ButtonStyle.success,
-        "danger": discord.ButtonStyle.danger,
-        "blurple": discord.ButtonStyle.primary,
-        "grey": discord.ButtonStyle.secondary,
-        "gray": discord.ButtonStyle.secondary,
-        "green": discord.ButtonStyle.success,
-        "red": discord.ButtonStyle.danger,
-    }
-
     def __init__(self, bot):
         self.bot = bot
         self.db = bot.db
@@ -92,107 +76,19 @@ class ReactionRolesCog(commands.Cog):
                 role = discord.utils.get(guild.roles, name=mapping["role_name"])
                 if role:
                     mapping["role_id"] = role.id
+                else:
+                    log.warning(
+                        f"ReactionRoles: configured role_name '{mapping['role_name']}' not found in {guild.name} ({guild.id})."
+                    )
             if not mapping.get("emoji") and mapping.get("emoji_name"):
                 emoji_obj = discord.utils.get(guild.emojis, name=mapping["emoji_name"])
                 if emoji_obj:
                     mapping["emoji"] = str(emoji_obj)
-        return resolved
-
-    @classmethod
-    def _normalize_component_dict(cls, data: dict) -> dict:
-        normalized = {}
-        for k, v in data.items():
-            if k == "id":
-                continue
-            if isinstance(v, list):
-                normalized[k] = [
-                    cls._normalize_component_dict(item.to_dict() if hasattr(item, "to_dict") else item)
-                    if (hasattr(item, "to_dict") or isinstance(item, dict))
-                    else item
-                    for item in v
-                ]
-            elif hasattr(v, "to_dict"):
-                normalized[k] = cls._normalize_component_dict(v.to_dict())
-            elif isinstance(v, dict):
-                normalized[k] = cls._normalize_component_dict(v)
-            else:
-                normalized[k] = v
-        return normalized
-
-    @classmethod
-    def _normalize_component_tree(cls, items) -> list[dict]:
-        return [
-            cls._normalize_component_dict(item.to_dict() if hasattr(item, "to_dict") else dict(item))
-            for item in (items or ())
-        ]
-
-    def _build_panel_view(
-        self,
-        config_data: dict,
-        mappings: list[dict],
-        bot_name: str,
-    ) -> LayoutView:
-        view = LayoutView()
-        container = Container(
-            accent_color=discord.Color(parse_color(config_data.get("color", "0x5865F2"), 0x5865F2))
-        )
-
-        title = (config_data.get("title") or Messages.RR_DEFAULT_TITLE).replace("{bot_name}", bot_name)
-        desc = (config_data.get("description") or Messages.RR_DEFAULT_DESC).replace("{bot_name}", bot_name)
-        content_text = f"## {title}\n{desc}"
-
-        thumbnail_url = config_data.get("thumbnail")
-        if thumbnail_url:
-            container.add_item(Section(content_text, accessory=Thumbnail(thumbnail_url)))
-        else:
-            container.add_item(TextDisplay(content_text))
-
-        mode = config_data.get("mode", "reactions")
-        show_list = config_data.get("show_list", True)
-        list_quote = config_data.get("list_quote", True)
-        list_prefix = config_data.get("list_prefix", "▪️")
-        prefix_fmt = f"{list_prefix} " if list_prefix else ""
-
-        if mode == "reactions":
-            if show_list and mappings:
-                container.add_item(Separator(visible=False))
-                lines = [
-                    f"{prefix_fmt}{m['emoji']} **{m.get('label', '')}**"
-                    for m in mappings
-                    if m.get("emoji")
-                ]
-                if lines:
-                    quote_prefix = ">>> " if list_quote else ""
-                    container.add_item(TextDisplay(quote_prefix + "\n".join(lines)))
-        elif mode == "buttons":
-            row_size = min(max(int(config_data.get("row_size", 5)), 1), 5)
-            current_row = ActionRow()
-            for m_idx, mapping in enumerate(mappings):
-                role_id = mapping.get("role_id")
-                if not role_id:
-                    continue
-                if m_idx > 0 and m_idx % row_size == 0:
-                    container.add_item(current_row)
-                    current_row = ActionRow()
-                style_str = mapping.get("style", "secondary").lower()
-                style = self.CLASS_STYLE_MAP.get(style_str, discord.ButtonStyle.secondary)
-                current_row.add_item(
-                    ReactionRoleButton(
-                        role_id=role_id,
-                        label=mapping.get("label"),
-                        emoji=mapping.get("emoji"),
-                        style=style,
+                else:
+                    log.warning(
+                        f"ReactionRoles: configured emoji_name '{mapping['emoji_name']}' not found in {guild.name} ({guild.id})."
                     )
-                )
-            if len(current_row.children) > 0:
-                container.add_item(current_row)
-
-        image = config_data.get("image")
-        if image:
-            container.add_item(Separator(visible=False))
-            container.add_item(MediaGallery(discord.MediaGalleryItem(image)))
-        view.add_item(container)
-        return view
+        return resolved
 
     async def _sync_reactions(self, message: discord.Message, mappings: list[dict]) -> None:
         existing = {str(r.emoji) for r in getattr(message, "reactions", ())}
@@ -236,13 +132,13 @@ class ReactionRolesCog(commands.Cog):
                 if not channel:
                     try:
                         channel = await self.bot.fetch_channel(channel_id)
-                    except (discord.NotFound, discord.Forbidden):
-                        log.error(f"Channel {channel_id} is unreachable or forbidden.")
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
+                        log.error(f"Channel {channel_id} for reaction role '{identifier}' is unreachable: {e}")
                         continue
 
                 mappings = self._resolve_mappings(guild, config_data.get("mappings", []))
                 bot_name = guild.me.display_name if guild.me else self.bot.user.name
-                view = self._build_panel_view(config_data, mappings, bot_name)
+                view = build_reaction_role_panel_view(config_data, mappings, bot_name)
 
                 db_record = await self.db.reaction_roles.get_reaction_role_message(guild.id, identifier)
                 message = None
@@ -251,16 +147,25 @@ class ReactionRolesCog(commands.Cog):
                     if saved_channel_id == channel_id:
                         try:
                             message = await channel.fetch_message(saved_message_id)
-                        except (discord.NotFound, discord.Forbidden):
+                        except discord.NotFound:
                             message = None
+                        except discord.Forbidden:
+                            log.error(
+                                f"Forbidden: Missing read_message_history in channel {channel_id} for reaction role '{identifier}'; skipping to avoid duplicate panel."
+                            )
+                            continue
                     else:
                         old_channel = self.bot.get_channel(saved_channel_id)
                         if old_channel:
                             try:
                                 old_msg = await old_channel.fetch_message(saved_message_id)
                                 await old_msg.delete()
-                            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                            except discord.NotFound:
                                 pass
+                            except (discord.Forbidden, discord.HTTPException) as e:
+                                log.warning(
+                                    f"Could not delete previous reaction role message {saved_message_id} in channel {saved_channel_id}: {e}"
+                                )
 
                 if message is None:
                     log.info(f"Sending new reaction role message for {identifier}")
@@ -269,8 +174,8 @@ class ReactionRolesCog(commands.Cog):
                 else:
                     existing_components = getattr(message, "components", None)
                     if not existing_components or (
-                        self._normalize_component_tree(view.to_components())
-                        != self._normalize_component_tree(existing_components)
+                        normalize_component_tree(view.to_components())
+                        != normalize_component_tree(existing_components)
                     ):
                         log.info(f"Updating existing reaction role message for {identifier}")
                         await message.edit(view=view)
@@ -346,4 +251,3 @@ class ReactionRolesCog(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(ReactionRolesCog(bot))
-

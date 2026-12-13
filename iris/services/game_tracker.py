@@ -3,7 +3,7 @@ import asyncio
 import discord
 
 from iris.config import Config, log
-from iris.services.inactivity import InactivityService
+from iris.discord.members import get_linked_accounts
 from iris.utils import ensure_utc, utc_now
 
 
@@ -92,7 +92,7 @@ class GameTracker:
                     await target.add_roles(role)
                     log.info(f"Assigned {game} to {target.name}")
                     if log_immediately:
-                        await self.db.activity.log_role(main_id, member.guild.id, game, action="ADDED")
+                        await self.db.history.log_role(main_id, member.guild.id, game, action="ADDED")
                 except discord.Forbidden:
                     log.warning(
                         f"Forbidden: Could not assign game role '{game}' to {target.display_name} ({target.id}) in {member.guild.name}."
@@ -220,7 +220,7 @@ class GameTracker:
             if activity_records:
                 await asyncio.gather(
                     self.db.games.update_game_activities_batch(activity_records),
-                    self.db.activity.log_roles_batch([(mid, gid, gname, "ADDED") for mid, gid, gname, _ in activity_records]),
+                    self.db.history.log_roles_batch([(mid, gid, gname, "ADDED") for mid, gid, gname, _ in activity_records]),
                 )
 
     async def handle_presence_update(self, before: discord.Member, after: discord.Member) -> None:
@@ -256,7 +256,7 @@ class GameTracker:
                     self.active_sessions[key] = now
                     await self.db.games.start_game_session(main_id, after.guild.id, game, now)
 
-                linked_members = InactivityService.get_linked_accounts(after.guild, main_id, after)
+                linked_members = get_linked_accounts(after.guild, main_id, after)
                 bot_assigned = await self._assign_game_role(after, main_id, game, linked_members)
                 if bot_assigned:
                     await self.db.games.update_game_activity(main_id, after.guild.id, game, bot_assigned=True)
@@ -313,5 +313,5 @@ class GameTracker:
             if removals_to_db:
                 await asyncio.gather(
                     self.db.games.remove_game_activities_batch(removals_to_db),
-                    self.db.activity.log_roles_batch(role_logs),
+                    self.db.history.log_roles_batch(role_logs),
                 )

@@ -1,21 +1,24 @@
 """Targeted tests verifying performance optimizations preserve exact behavior."""
 
+import asyncio
 import datetime
 import logging
 from types import SimpleNamespace
 
 import discord
+from PIL import Image, ImageDraw
 
 from iris.config import Config
 from iris.db import telemetry as db_telemetry
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
-from iris.rendering.cards import _PREPARED_BG_CACHE, get_welcome_card
+from iris.discord.cogs.reports import ReportsCog
+from iris.rendering.cards import _PREPARED_BG_CACHE, _fit_text, _load_font, get_welcome_card
 from iris.rendering.charts import draw_user_activity_chart
 from iris.services.exporter import build_server_section
 from iris.services.voice_tracker import VoiceTracker
-from tests.e2e.harness import FakeMessage, move_member_voice
+from tests.e2e.harness import FakeInteraction, FakeMessage, move_member_voice
 
 
 async def test_archive_cog_live_batch_buffering_and_flush(e2e_env):
@@ -176,4 +179,63 @@ async def test_db_telemetry_logs_slow_queries_and_acquire_as_warning(e2e_env, mo
     with caplog.at_level(logging.WARNING, logger="ActivityBot"):
         await db.activity.get_user_data(alice.id, guild.id)
     assert len(caplog.records) == 0
+
+
+async def test_server_analysis_ttl_cache_skips_repeat_db_queries(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    await db.voice.log_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=15), now, 15.0)
+
+    calls = {"count": 0}
+    orig = db.analytics.get_voice_usage_raw
+
+    async def spy_voice(*args, **kwargs):
+        calls["count"] += 1
+        return await orig(*args, **kwargs)
+
+    monkeypatch.setattr(db.analytics, "get_voice_usage_raw", spy_voice)
+    cog = ReportsCog(bot)
+
+    inter1 = FakeInteraction(guild, alice)
+    await cog.server_analysis.callback(cog, inter1, type="voice", timeframe="30")
+    inter2 = FakeInteraction(guild, alice)
+    await cog.server_analysis.callback(cog, inter2, type="voice", timeframe="30")
+
+    assert calls["count"] == 1
+    assert inter1.replies[0]["file"] is not None
+    assert inter2.replies[0]["file"] is not None
+
+
+async def test_reaction_author_lookup_deduplicates_inflight_fetches(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    target_msg = FakeMessage(55501, refs["general"], alice, content="popular post")
+    refs["general"].messages.append(target_msg)
+
+    fetch_calls = {"count": 0}
+    orig_fetch = refs["general"].fetch_message
+
+    async def slow_fetch(mid: int):
+        fetch_calls["count"] += 1
+        await asyncio.sleep(0.02)
+        return await orig_fetch(mid)
+
+    monkeypatch.setattr(refs["general"], "fetch_message", slow_fetch)
+    cog = EventsCog(bot)
+
+    results = await asyncio.gather(
+        *(cog._resolve_message_author_info(refs["general"], 55501) for _ in range(10))
+    )
+    assert fetch_calls["count"] == 1
+    assert all(res == (alice.id, False) for res in results)
+
+
+async def test_fit_text_binary_search_truncates_within_max_width():
+    canvas = Image.new("RGBA", (400, 100), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    text, font, tw, _ = _fit_text(draw, "A_Very_Long_Username_That_Must_Be_Truncated_Cleanly", None, 20, 14, 90)
+    assert text.endswith("...")
+    assert tw <= 90
+    assert _load_font(None, 14) is not None
 

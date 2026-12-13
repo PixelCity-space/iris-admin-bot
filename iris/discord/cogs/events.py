@@ -3,6 +3,8 @@
 import asyncio
 from collections import OrderedDict
 import datetime
+import hashlib
+import time
 
 import discord
 from discord.ext import commands, tasks
@@ -11,6 +13,9 @@ from iris.config import Config, log
 from iris.services.activity import ActivityProcessor
 from iris.services.notifications import NotificationService
 from iris.utils import utc_now
+
+_MISSING_MSG_TTL_SECONDS = 60.0
+_MISSING_MSG_CACHE_MAX = 2000
 
 
 class EventsCog(commands.Cog):
@@ -22,8 +27,10 @@ class EventsCog(commands.Cog):
         self.inactivity = bot.inactivity
         self._reaction_last_awarded: OrderedDict[tuple[int, int], datetime.datetime] = OrderedDict()
         self._awarded_reaction_messages: OrderedDict[tuple[int, int, int], None] = OrderedDict()
-        self._last_message_by_user: OrderedDict[tuple[int, int], tuple[str, datetime.datetime]] = OrderedDict()
+        self._last_message_by_user: OrderedDict[tuple[int, int], tuple[bytes, datetime.datetime]] = OrderedDict()
         self._msg_author_cache: OrderedDict[int, tuple[int, bool]] = OrderedDict()
+        self._missing_msg_cache: OrderedDict[int, float] = OrderedDict()
+        self._inflight_author_lookups: dict[int, asyncio.Task] = {}
 
     def _cache_message_author(self, message_id: int, author_id: int, is_bot: bool) -> None:
         self._msg_author_cache[message_id] = (author_id, is_bot)
@@ -69,17 +76,81 @@ class EventsCog(commands.Cog):
         if not normalized:
             return False
 
+        msg_digest = hashlib.blake2b(normalized.encode("utf-8"), digest_size=16).digest()
         window = Config.MESSAGE_DUPLICATE_WINDOW_SECONDS
         user_key = (guild_id, main_id)
         prev = self._last_message_by_user.get(user_key)
-        if window > 0 and prev is not None and prev[0] == normalized and (now - prev[1]).total_seconds() < window:
+        if window > 0 and prev is not None and prev[0] == msg_digest and (now - prev[1]).total_seconds() < window:
             return True
 
-        self._last_message_by_user[user_key] = (normalized, now)
+        self._last_message_by_user[user_key] = (msg_digest, now)
         self._last_message_by_user.move_to_end(user_key)
         while len(self._last_message_by_user) > 5000:
             self._last_message_by_user.popitem(last=False)
         return False
+
+    def _is_recently_missing_msg(self, message_id: int) -> bool:
+        ts = self._missing_msg_cache.get(message_id)
+        if ts is None:
+            return False
+        if (time.monotonic() - ts) < _MISSING_MSG_TTL_SECONDS:
+            return True
+        self._missing_msg_cache.pop(message_id, None)
+        return False
+
+    def _mark_missing_msg(self, message_id: int) -> None:
+        self._missing_msg_cache[message_id] = time.monotonic()
+        self._missing_msg_cache.move_to_end(message_id)
+        while len(self._missing_msg_cache) > _MISSING_MSG_CACHE_MAX:
+            self._missing_msg_cache.popitem(last=False)
+
+    async def _resolve_message_author_info(self, channel, message_id: int) -> tuple[int, bool] | None:
+        """Resolve (author_id, is_bot) with in-flight deduplication and negative caching."""
+        cached = self._msg_author_cache.get(message_id)
+        if cached is not None:
+            return cached
+        if self._is_recently_missing_msg(message_id):
+            return None
+
+        inflight = self._inflight_author_lookups.get(message_id)
+        if inflight is not None:
+            return await inflight
+
+        async def _lookup() -> tuple[int, bool] | None:
+            author_info: tuple[int, bool] | None = None
+            message = discord.utils.get(self.bot.cached_messages, id=message_id)
+            if message and message.author:
+                author_info = (message.author.id, bool(message.author.bot))
+                self._cache_message_author(message_id, *author_info)
+                return author_info
+
+            if Config.LOGGING.get("archive", {}).get("enabled", False):
+                archived = await self.db.archive.get_message(message_id)
+                if archived and archived.get("user_id") is not None:
+                    author_info = (int(archived["user_id"]), bool(archived.get("is_bot")))
+                    self._cache_message_author(message_id, *author_info)
+                    return author_info
+
+            try:
+                fetched = await channel.fetch_message(message_id)
+                if fetched and fetched.author:
+                    author_info = (fetched.author.id, bool(fetched.author.bot))
+                    self._cache_message_author(message_id, *author_info)
+                    return author_info
+            except discord.Forbidden:
+                log.warning(f"Forbidden: Missing read_message_history in #{channel.id} for reaction interaction tracking.")
+                self._mark_missing_msg(message_id)
+            except discord.NotFound:
+                log.debug(f"Message {message_id} not found while tracking reaction interaction.")
+                self._mark_missing_msg(message_id)
+            return None
+
+        task = asyncio.create_task(_lookup())
+        self._inflight_author_lookups[message_id] = task
+        try:
+            return await task
+        finally:
+            self._inflight_author_lookups.pop(message_id, None)
 
     def cog_load(self):
         if not self.check_inactivity_task.is_running():
@@ -100,6 +171,11 @@ class EventsCog(commands.Cog):
         now = utc_now()
 
         for guild in self.bot.guilds:
+            try:
+                await self.inactivity.sync_managed_roles(guild)
+            except Exception as e:
+                log.error(f"Error syncing managed roles for {guild.name} ({guild.id}): {e}", exc_info=True)
+
             human_members = [m for m in guild.members if not m.bot]
             records_by_main: dict[int, object] = {}
             for m in human_members:
@@ -143,7 +219,11 @@ class EventsCog(commands.Cog):
             )
             await self.inactivity.update_stage_roles(message.author, main_id)
         except Exception as e:
-            log.error(f"Error in on_message handler: {e}", exc_info=True)
+            log.error(
+                f"Error in on_message handler (guild={message.guild.id}, channel={message.channel.id}, "
+                f"msg={message.id}, author={message.author.id}): {e}",
+                exc_info=True,
+            )
 
     @commands.Cog.listener()
     async def on_presence_update(self, before, after):
@@ -160,7 +240,7 @@ class EventsCog(commands.Cog):
         try:
             main_id = Config.get_main_id(member.id)
             await asyncio.gather(
-                self.db.activity.log_membership_event(main_id, member.guild.id, "JOIN", member.joined_at),
+                self.db.history.log_membership_event(main_id, member.guild.id, "JOIN", member.joined_at),
                 self.db.activity.update_activity(main_id, member.guild.id, joined_at=member.joined_at),
             )
 
@@ -176,7 +256,7 @@ class EventsCog(commands.Cog):
         log.info(f"Member left: {member} (ID: {member.id})")
         try:
             main_id = Config.get_main_id(member.id)
-            await self.db.activity.log_membership_event(main_id, member.guild.id, "LEAVE")
+            await self.db.history.log_membership_event(main_id, member.guild.id, "LEAVE")
 
             session = getattr(self.bot, "http_session", None)
             await NotificationService.send_notification(member, Config.LEAVE, session=session)
@@ -221,45 +301,23 @@ class EventsCog(commands.Cog):
         )
         await self.inactivity.update_stage_roles(member, main_id)
 
-        try:
-            channel = self.bot.get_channel(payload.channel_id)
-            if not channel:
-                return
+        channel = self.bot.get_channel(payload.channel_id)
+        if not channel:
+            log.debug(f"Skipping reaction interaction for msg {payload.message_id}: channel {payload.channel_id} not in cache.")
+            return
 
-            author_info = self._msg_author_cache.get(payload.message_id)
-            if author_info is None:
-                message = discord.utils.get(self.bot.cached_messages, id=payload.message_id)
-                if message and message.author:
-                    author_info = (message.author.id, bool(message.author.bot))
-                    self._cache_message_author(payload.message_id, *author_info)
-
-            if author_info is None and Config.LOGGING.get("archive", {}).get("enabled", False):
-                archived = await self.db.archive.get_message(payload.message_id)
-                if archived and archived.get("user_id") is not None:
-                    author_info = (int(archived["user_id"]), bool(archived.get("is_bot")))
-                    self._cache_message_author(payload.message_id, *author_info)
-
-            if author_info is None:
-                message = await channel.fetch_message(payload.message_id)
-                if message and message.author:
-                    author_info = (message.author.id, bool(message.author.bot))
-                    self._cache_message_author(payload.message_id, *author_info)
-
-            if author_info and not author_info[1]:
-                target_main_id = Config.get_main_id(author_info[0])
-                if target_main_id != main_id:
-                    await self.db.activity.log_reaction_interaction(
-                        user_id=main_id,
-                        target_user_id=target_main_id,
-                        guild_id=guild.id,
-                        channel_id=channel.id,
-                        message_id=payload.message_id,
-                        emoji=str(payload.emoji),
-                    )
-        except discord.Forbidden:
-            log.warning(f"Forbidden: Missing read_message_history in #{payload.channel_id} for reaction interaction tracking.")
-        except discord.NotFound:
-            log.debug(f"Message {payload.message_id} not found while tracking reaction interaction.")
+        author_info = await self._resolve_message_author_info(channel, payload.message_id)
+        if author_info and not author_info[1]:
+            target_main_id = Config.get_main_id(author_info[0])
+            if target_main_id != main_id:
+                await self.db.activity.log_reaction_interaction(
+                    user_id=main_id,
+                    target_user_id=target_main_id,
+                    guild_id=guild.id,
+                    channel_id=channel.id,
+                    message_id=payload.message_id,
+                    emoji=str(payload.emoji),
+                )
 
     @tasks.loop(hours=Config.CHECK_INTERVAL_HOURS)
     async def check_inactivity_task(self):

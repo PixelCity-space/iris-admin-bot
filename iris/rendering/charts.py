@@ -96,7 +96,7 @@ def draw_peak_heatmap(data, title, x_label, y_label, day_names, cbar_label="Even
     ax.set_xlabel(x_label, fontsize=12)
     ax.set_ylabel(y_label, fontsize=12)
 
-    return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=150))
+    return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=120))
 
 
 def draw_voice_usage_bars(data, title, x_label, y_label, min_suffix="m") -> io.BytesIO | None:
@@ -144,7 +144,7 @@ def draw_voice_usage_bars(data, title, x_label, y_label, min_suffix="m") -> io.B
     ax.set_xlabel(x_label, fontsize=12)
     ax.set_ylabel(y_label, fontsize=12)
 
-    return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=150))
+    return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=120))
 
 
 def draw_user_activity_chart(

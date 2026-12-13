@@ -9,6 +9,7 @@ from iris.db.repositories import (
     ArchiveRepository,
     ElitesRepository,
     GamesRepository,
+    HistoryRepository,
     ReactionRolesRepository,
     VoiceRepository,
 )
@@ -30,6 +31,7 @@ class DBManager:
         self.elites = ElitesRepository(self._get_pool)
         self.analytics = AnalyticsRepository(self._get_pool)
         self.archive = ArchiveRepository(self._get_pool)
+        self.history = HistoryRepository(self._get_pool)
         self.reaction_roles = ReactionRolesRepository(self._get_pool)
 
     def _get_pool(self):

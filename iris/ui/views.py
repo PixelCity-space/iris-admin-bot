@@ -1,8 +1,11 @@
+import datetime
+
 import discord
 
-from iris.config import Config, Messages, log
+from iris.config import ELITE_CATEGORY_CONFIG_MAP, Config, Messages
 from iris.ui.icons import Icons
-from iris.utils import utc_now
+from iris.ui.spotlight import format_metric_value, get_category_specs
+from iris.utils import ensure_utc, utc_now
 
 
 class ModernLeaderboardView(discord.ui.LayoutView):
@@ -195,7 +198,7 @@ def _build_elites_nav_row(active_tab: str) -> discord.ui.ActionRow:
 
 
 class ModernElitesView(discord.ui.LayoutView):
-    """Ephemeral weekly Elite standings & personal progress LayoutView."""
+    """Ephemeral weekly Spotlight standings & personal progress LayoutView."""
 
     def __init__(
         self,
@@ -204,12 +207,35 @@ class ModernElitesView(discord.ui.LayoutView):
         personal_lines=None,
         own_wins: int | None = None,
         win_threshold: int | None = None,
+        runner_ups: dict[str, tuple[int, float | int]] | None = None,
+        role_ids: dict[str, int] | None = None,
+        now: datetime.datetime | None = None,
     ):
         super().__init__()
-        try:
-            self.setup_layout(guild, elite_data, personal_lines, own_wins, win_threshold)
-        except Exception as e:
-            log.error(f"Error in ModernElitesView init: {e}", exc_info=True)
+        self.setup_layout(
+            guild,
+            elite_data,
+            personal_lines,
+            own_wins,
+            win_threshold,
+            runner_ups=runner_ups,
+            role_ids=role_ids,
+            now=now,
+        )
+
+    @staticmethod
+    def _resolve_badge(guild, cat_id: str, label: str, role_ids: dict[str, int] | None) -> str:
+        rid = (role_ids or {}).get(cat_id)
+        role = guild.get_role(rid) if rid else None
+        if role is None:
+            cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(cat_id)
+            cfg = Config.ELITE_ROLES.get(cfg_key, {}) if cfg_key else {}
+            if isinstance(cfg, dict):
+                cfg_rid = int(cfg.get("role_id") or 0)
+                role = guild.get_role(cfg_rid) if cfg_rid else None
+                if role is None and cfg.get("name"):
+                    role = discord.utils.get(guild.roles, name=cfg["name"])
+        return f"<@&{role.id}>" if role is not None else f"**{label}**"
 
     def setup_layout(
         self,
@@ -218,20 +244,60 @@ class ModernElitesView(discord.ui.LayoutView):
         personal_lines=None,
         own_wins: int | None = None,
         win_threshold: int | None = None,
+        runner_ups: dict[str, tuple[int, float | int]] | None = None,
+        role_ids: dict[str, int] | None = None,
+        now: datetime.datetime | None = None,
     ):
+        ref_now = ensure_utc(now) if now else utc_now()
+        week_start = (ref_now - datetime.timedelta(days=ref_now.weekday())).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        week_end = week_start + datetime.timedelta(days=7)
+        window_line = Messages.WEEKLY_STANDINGS_WINDOW.format(
+            start=week_start.strftime("%m.%d."),
+            end=(week_end - datetime.timedelta(days=1)).strftime("%m.%d."),
+            countdown=f"<t:{int(week_end.timestamp())}:R>",
+        )
+
         container_items: list[discord.ui.Item] = [
-            discord.ui.TextDisplay(f"# {Messages.WEEKLY_STANDINGS_TITLE}\n{utc_now().strftime('%Y-%m-%d')}"),
+            discord.ui.TextDisplay(f"# {Messages.WEEKLY_STANDINGS_TITLE}\n{window_line}"),
             discord.ui.Separator(),
         ]
 
+        specs = get_category_specs()
         winners_list = list(elite_data.items())
         if not winners_list:
             container_items.append(discord.ui.TextDisplay(Messages.ELITE_NO_WEEKLY_DATA))
         else:
-            for i, (_cat_id, (leader_id, value, msg_template)) in enumerate(winners_list):
+            for i, (cat_id, entry) in enumerate(winners_list):
+                leader_id, value, msg_template = entry
                 member = guild.get_member(leader_id)
                 name = member.display_name if member else Messages.LB_UNKNOWN_USER.format(id=leader_id)
-                container_items.append(discord.ui.TextDisplay(f"### {msg_template.format(name=name, value=value)}"))
+
+                if cat_id in specs:
+                    icon, label, _unit = specs[cat_id]
+                    badge = self._resolve_badge(guild, cat_id, label, role_ids)
+                    line = f"{icon} {badge} — **{name}** `{format_metric_value(cat_id, value)}`"
+
+                    runner = (runner_ups or {}).get(cat_id)
+                    if runner is not None:
+                        runner_id, runner_val = runner
+                        r_member = guild.get_member(runner_id)
+                        r_name = r_member.display_name if r_member else Messages.LB_UNKNOWN_USER.format(id=runner_id)
+                        diff = int(round(value)) - int(round(runner_val))
+                        diff_text = (
+                            Messages.WEEKLY_TIE_TAG if diff <= 0 else f"-{format_metric_value(cat_id, diff)}"
+                        )
+                        runner_text = Messages.WEEKLY_RUNNER_UP.format(
+                            name=r_name,
+                            value=format_metric_value(cat_id, runner_val),
+                            diff=diff_text,
+                        )
+                        line += f"\n╰ *{runner_text}*"
+                    container_items.append(discord.ui.TextDisplay(line))
+                else:
+                    container_items.append(discord.ui.TextDisplay(f"### {msg_template.format(name=name, value=value)}"))
+
                 if i < len(winners_list) - 1:
                     container_items.append(discord.ui.Separator())
 
@@ -242,7 +308,7 @@ class ModernElitesView(discord.ui.LayoutView):
                     goat_line = f"{Icons.TROPHY} {Messages.ELITE_LOG_GOAT_DONE.format(wins=own_wins)}"
                 else:
                     goat_line = f"{Icons.TROPHY} {Messages.ELITE_LOG_GOAT_PROGRESS.format(wins=own_wins, threshold=win_threshold)}"
-                progress_block.append(f"**GOAT:** {goat_line}")
+                progress_block.append(f"**Icon:** {goat_line}")
             container_items.append(discord.ui.Separator())
             container_items.append(
                 discord.ui.TextDisplay(f"## {Messages.WEEKLY_YOUR_PROGRESS}\n" + "\n".join(progress_block))

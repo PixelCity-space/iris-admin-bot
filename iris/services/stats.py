@@ -1,11 +1,16 @@
 import asyncio
+from collections import OrderedDict
 from dataclasses import dataclass
 import datetime
+import time
 
 from iris.config import Config
-from iris.services.activity import ActivityProcessor, VoiceSession
-from iris.services.inactivity import InactivityService
+from iris.discord.members import get_linked_accounts
+from iris.services.voice_rules import VoiceRules, VoiceSession
 from iris.utils import ensure_utc, utc_now
+
+_RANK_CACHE_TTL_SECONDS = 30.0
+_RANK_CACHE_MAX = 512
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,28 @@ class StatsEngine:
     def __init__(self, db, bot=None):
         self.db = db
         self.bot = bot
+        self._rank_cache: OrderedDict[tuple[int, int, int | None], tuple[float, int]] = OrderedDict()
+
+    def _get_cached_rank(self, guild_id: int, user_id: int, days: int | None) -> int | None:
+        key = (guild_id, user_id, days)
+        entry = self._rank_cache.get(key)
+        if entry is None:
+            return None
+        ts, rank = entry
+        if (time.monotonic() - ts) < _RANK_CACHE_TTL_SECONDS:
+            self._rank_cache.move_to_end(key)
+            return rank
+        self._rank_cache.pop(key, None)
+        return None
+
+    def _set_cached_rank(self, guild_id: int, user_id: int, days: int | None, rank: int | None) -> None:
+        if rank is None:
+            return
+        key = (guild_id, user_id, days)
+        self._rank_cache[key] = (time.monotonic(), rank)
+        self._rank_cache.move_to_end(key)
+        while len(self._rank_cache) > _RANK_CACHE_MAX:
+            self._rank_cache.popitem(last=False)
 
     def _resolve_voice_tier(self, guild, main_id: int) -> tuple[float, bool]:
         session_key = (guild.id, main_id)
@@ -45,8 +72,8 @@ class StatsEngine:
             sess = self.bot.voice_tracker.active_sessions[session_key]
             return sess.multiplier, bool(sess.is_streaming)
 
-        linked_accounts = InactivityService.get_linked_accounts(guild, main_id)
-        tier, is_streaming, _ = ActivityProcessor.get_best_tier(linked_accounts)
+        linked_accounts = get_linked_accounts(guild, main_id)
+        tier, is_streaming, _ = VoiceRules.get_best_tier(linked_accounts)
         return tier, bool(is_streaming)
 
     async def get_leaderboard(
@@ -150,18 +177,26 @@ class StatsEngine:
         real_spotify = (u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0
 
         if days:
-            rank, u_stats = await asyncio.gather(
-                self.db.activity.get_user_rank(user_id, guild.id, days, excluded_user_ids=excluded_ids or None),
-                self.db.activity.get_user_stats_for_period(user_id, guild.id, days),
-            )
-        else:
-            rank = (
-                await self.db.activity.get_user_rank(
-                    user_id, guild.id, None, excluded_user_ids=excluded_ids or None
+            cached_rank = self._get_cached_rank(guild.id, user_id, days)
+            if cached_rank is not None:
+                rank = cached_rank
+                u_stats = await self.db.activity.get_user_stats_for_period(user_id, guild.id, days)
+            else:
+                rank, u_stats = await asyncio.gather(
+                    self.db.activity.get_user_rank(user_id, guild.id, days, excluded_user_ids=excluded_ids or None),
+                    self.db.activity.get_user_stats_for_period(user_id, guild.id, days),
                 )
-                if u_raw
-                else None
-            )
+                self._set_cached_rank(guild.id, user_id, days, rank)
+        else:
+            if u_raw:
+                rank = self._get_cached_rank(guild.id, user_id, None)
+                if rank is None:
+                    rank = await self.db.activity.get_user_rank(
+                        user_id, guild.id, None, excluded_user_ids=excluded_ids or None
+                    )
+                    self._set_cached_rank(guild.id, user_id, None, rank)
+            else:
+                rank = None
             if u_raw:
                 u_stats = {
                     "messages": u_raw["message_count"],
@@ -218,3 +253,80 @@ class StatsEngine:
         return await self._build_non_top_profile(
             guild, user, user_id, days, excluded_ids, u_raw, live_voice_sessions, now_utc
         )
+
+    async def get_full_profile_bundle(
+        self,
+        guild,
+        user,
+        live_voice_sessions: dict[tuple[int, int], VoiceSession] | None = None,
+        social_days: int = 30,
+        chart_days: int = 7,
+    ) -> dict:
+        """Load complete /me profile data using a single pooled DB connection."""
+        user_id = Config.get_main_id(user.id)
+        excluded_ids = list(Config.USER_MAPPING.keys())
+        now_utc = utc_now()
+
+        bundle = await self.db.activity.get_user_profile_bundle(
+            user_id,
+            guild.id,
+            social_days=social_days,
+            chart_days=chart_days,
+            excluded_user_ids=excluded_ids or None,
+        )
+        if bundle is None:
+            u_raw = None
+            rank = None
+            social = {"top_emoji": None, "top_target": None, "top_channel": None}
+            partners = []
+            top_games = []
+            avg_voice = 0
+            monthly_messages = 0
+            daily_activity = []
+        else:
+            u_raw = bundle["u_raw"]
+            rank = bundle["rank"]
+            self._set_cached_rank(guild.id, user_id, None, rank)
+            social = bundle["social"]
+            partners = bundle["partners"]
+            top_games = bundle["top_games"]
+            avg_voice = bundle["avg_voice"]
+            monthly_messages = bundle["monthly_messages"]
+            daily_activity = list(bundle["daily_activity"])
+
+        live_points = 0.0
+        live_voice = 0.0
+        live_stream = 0.0
+        sess = live_voice_sessions.get((guild.id, user_id)) if live_voice_sessions else None
+        if sess:
+            curr_mins = max(0.0, (now_utc - ensure_utc(sess.started_at)).total_seconds() / 60)
+            live_voice = curr_mins
+            live_points = curr_mins * sess.multiplier
+            if sess.is_streaming:
+                live_stream = curr_mins
+            if daily_activity:
+                d_val, d_pts, d_v = daily_activity[-1]
+                daily_activity[-1] = (d_val, d_pts + live_points, d_v + live_voice)
+
+        profile = UserProfileStats(
+            user=user,
+            points=(u_raw["points_total"] if u_raw else 0.0) + live_points,
+            rank=rank,
+            message_count=u_raw["message_count"] if u_raw else 0,
+            reaction_count=u_raw["reaction_count"] if u_raw else 0,
+            media_count=u_raw.get("media_count", 0) if u_raw else 0,
+            voice_minutes=(u_raw["voice_minutes"] if u_raw else 0.0) + live_voice,
+            stream_minutes=(u_raw["stream_minutes"] if u_raw else 0.0) + live_stream,
+            spotify_minutes=(u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0,
+            last_active=(u_raw.get("last_active") if u_raw else None) or now_utc,
+            joined_at=u_raw.get("joined_at") if u_raw else None,
+        )
+        return {
+            "profile": profile,
+            "social": social,
+            "partners": partners,
+            "top_games": top_games,
+            "avg_voice": avg_voice,
+            "monthly_messages": monthly_messages,
+            "daily_activity": daily_activity,
+        }

@@ -2,6 +2,7 @@
 
 import datetime
 
+from iris.config import log
 from iris.db.base import BaseRepository
 from iris.utils import to_naive_utc, utc_now
 
@@ -133,5 +134,6 @@ class ArchiveRepository(BaseRepository):
             try:
                 return int(res.split(" ")[1])
             except (IndexError, ValueError):
+                log.warning(f"Unexpected DELETE status from prune_database: {res!r}")
                 return 0
 

@@ -1,4 +1,6 @@
-import asyncio
+from collections import OrderedDict
+import io
+import time
 
 import discord
 from discord import app_commands
@@ -10,12 +12,37 @@ from iris.rendering.charts import draw_peak_heatmap, draw_voice_usage_bars, rend
 from iris.services.exporter import ServerExporter
 from iris.utils import text_to_discord_file, utc_now
 
+_ANALYSIS_CACHE_TTL_SECONDS = 120.0
+_ANALYSIS_CACHE_MAX = 32
+
 
 class ReportsCog(IrisCog):
     def __init__(self, bot):
         self.db = bot.db
         self.exporter = ServerExporter(bot.db, getattr(bot, "voice_tracker", None))
+        self._analysis_cache: OrderedDict[tuple[int, str, int | None], tuple[float, bytes, str]] = OrderedDict()
         super().__init__(bot)
+
+    def _get_cached_analysis(self, guild_id: int, chart_type: str, days: int | None) -> tuple[bytes, str] | None:
+        key = (guild_id, chart_type, days)
+        entry = self._analysis_cache.get(key)
+        if entry is None:
+            return None
+        ts, png_bytes, fname = entry
+        if (time.monotonic() - ts) < _ANALYSIS_CACHE_TTL_SECONDS:
+            self._analysis_cache.move_to_end(key)
+            return png_bytes, fname
+        self._analysis_cache.pop(key, None)
+        return None
+
+    def _store_cached_analysis(
+        self, guild_id: int, chart_type: str, days: int | None, png_bytes: bytes, fname: str
+    ) -> None:
+        key = (guild_id, chart_type, days)
+        self._analysis_cache[key] = (time.monotonic(), png_bytes, fname)
+        self._analysis_cache.move_to_end(key)
+        while len(self._analysis_cache) > _ANALYSIS_CACHE_MAX:
+            self._analysis_cache.popitem(last=False)
 
     @staticmethod
     def _build_export_summary_embed(
@@ -98,10 +125,9 @@ class ReportsCog(IrisCog):
         await interaction.response.defer(ephemeral=True)
         try:
             log.info(f"/export invoked by {interaction.user} ({interaction.user.id}) [section={section}, days={days}] in {interaction.guild.name}")
-            payload = await self.exporter.build_export(interaction.guild, section=section, days=days)
+            payload, json_text = await self.exporter.build_export_with_json(interaction.guild, section=section, days=days)
             now = utc_now()
             filename = f"iris_export_{section}_{interaction.guild_id}_{now.strftime('%Y%m%d_%H%M%S')}.json"
-            json_text = await asyncio.to_thread(ServerExporter.to_json_text, payload)
             file = text_to_discord_file(json_text, filename)
             embed = self._build_export_summary_embed(
                 interaction.guild,
@@ -114,26 +140,6 @@ class ReportsCog(IrisCog):
         except Exception as e:
             log.error(f"Error in /export command (section={section}): {e}", exc_info=True)
             await interaction.followup.send(get_feedback("ERR_GENERIC", e=e), ephemeral=True)
-
-    async def _send_bar_chart(
-        self,
-        interaction: discord.Interaction,
-        formatted_data: list[tuple[str, float | int]],
-        title: str,
-        x_label: str,
-        y_label: str,
-        filename: str,
-        min_suffix: str = "m",
-    ) -> None:
-        buf = await render_chart_async(
-            draw_voice_usage_bars,
-            formatted_data,
-            title,
-            x_label,
-            y_label,
-            min_suffix=min_suffix,
-        )
-        await interaction.followup.send(file=discord.File(fp=buf, filename=filename))
 
     @app_commands.command(name="server-analysis", description=Messages.CMD_SERVER_ANALYSIS_DESC)
     @app_commands.describe(
@@ -160,6 +166,12 @@ class ReportsCog(IrisCog):
         days = int(timeframe) if timeframe != "alltime" else None
         tf_name = timeframe if timeframe == "alltime" else f"{timeframe}d"
 
+        cached = self._get_cached_analysis(interaction.guild_id, type, days)
+        if cached is not None:
+            png_bytes, fname = cached
+            await interaction.followup.send(file=discord.File(fp=io.BytesIO(png_bytes), filename=fname))
+            return
+
         if type == "peak":
             data = await self.db.analytics.get_peak_activity_raw(interaction.guild_id, days)
             if not data:
@@ -176,6 +188,7 @@ class ReportsCog(IrisCog):
                 day_names,
                 cbar_label=Messages.VIS_EVENTS,
             )
+            self._store_cached_analysis(interaction.guild_id, type, days, buf.getvalue(), "peak_heatmap.png")
             await interaction.followup.send(file=discord.File(fp=buf, filename="peak_heatmap.png"))
             return
 
@@ -225,9 +238,16 @@ class ReportsCog(IrisCog):
         if not raw_data:
             await interaction.followup.send(Messages.LB_EMPTY)
             return
-        await self._send_bar_chart(
-            interaction, [mapper(k, v) for k, v in raw_data], title, x_lbl, y_lbl, fname, min_suffix=suffix
+        buf = await render_chart_async(
+            draw_voice_usage_bars,
+            [mapper(k, v) for k, v in raw_data],
+            title,
+            x_lbl,
+            y_lbl,
+            min_suffix=suffix,
         )
+        self._store_cached_analysis(interaction.guild_id, type, days, buf.getvalue(), fname)
+        await interaction.followup.send(file=discord.File(fp=buf, filename=fname))
 
 
 async def setup(bot):

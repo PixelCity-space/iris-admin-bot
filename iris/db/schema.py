@@ -151,6 +151,15 @@ async def ensure_schema(conn) -> None:
     """)
 
     await conn.execute("""
+        CREATE TABLE IF NOT EXISTS elite_role_state (
+            guild_id BIGINT,
+            category_key TEXT,
+            role_id BIGINT,
+            PRIMARY KEY (guild_id, category_key)
+        )
+    """)
+
+    await conn.execute("""
         CREATE TABLE IF NOT EXISTS voice_overlaps (
             user_id1 BIGINT,
             user_id2 BIGINT,

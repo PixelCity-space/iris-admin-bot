@@ -8,6 +8,12 @@ import discord
 from iris.config.logging import log
 
 
+def is_hex_color(value: str) -> bool:
+    """Return True if value is a 6- or 8-digit RGB/RGBA hex string (with optional '#')."""
+    stripped = value.lstrip("#")
+    return len(stripped) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in stripped)
+
+
 def parse_color(value: Any, default: int = 0x3498DB) -> int:
     """Parse hex color strings like '#3498DB' or '0x3498DB' into an int."""
     if value is None:

@@ -22,7 +22,7 @@ async def test_scenario_31_member_join_records_history_and_sends_welcome_card(e2
     cog = EventsCog(bot)
     await cog.on_member_join(dan)
 
-    logs = await db.activity.get_membership_logs(guild.id, limit=10)
+    logs = await db.history.get_membership_logs(guild.id, limit=10)
     assert any(r["user_id"] == dan.id and r["action"] == "JOIN" for r in logs)
     assert len(refs["welcome"].messages) == 1
     assert len(refs["welcome"].messages[0].files) == 1

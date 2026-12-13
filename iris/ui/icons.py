@@ -57,8 +57,10 @@ class Icons:
 
         for key in all_keys:
             val = provided_data.get(key) or _DEFAULT_ICONS.get(key, "❓")
-            try:
-                setattr(cls, key, discord.PartialEmoji.from_str(val))
-            except Exception:
-                setattr(cls, key, val)
+            if not isinstance(val, str):
+                raise ValueError(f"Invalid emoji value for '{key}': expected str, got {type(val).__name__}")
+            emoji = discord.PartialEmoji.from_str(val)
+            if val.startswith("<") and emoji.id is None:
+                raise ValueError(f"Malformed custom emoji string for '{key}': {val!r}")
+            setattr(cls, key, emoji)
 
