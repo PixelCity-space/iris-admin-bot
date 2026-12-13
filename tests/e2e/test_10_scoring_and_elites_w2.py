@@ -17,6 +17,7 @@ from tests.e2e.fakes import FakeInteraction, FakeMessage, move_member_voice
 
 def _extract_texts_and_buttons(view: discord.ui.LayoutView) -> tuple[list[str], dict[str, discord.ui.Button]]:
     container = view.children[0]
+    assert isinstance(container, discord.ui.Container)
     texts: list[str] = []
     buttons: dict[str, discord.ui.Button] = {}
     for item in container.children:
@@ -179,7 +180,7 @@ async def test_scenario_72_outgoing_winner_loses_role_when_category_has_zero_act
             alice.id, guild.id, datetime.date(2026, 12, 10),
         )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
 
     cog = ElitesCog(bot)
     await cog.service.run_weekly_elites(guild, now=monday)
@@ -218,7 +219,7 @@ async def test_scenario_73_winning_both_gamer_categories_logs_two_wins_cleanly(e
             alice.id, guild.id, last_week,
         )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
 
     cog = ElitesCog(bot)
     await cog.service.run_weekly_elites(guild, now=monday)
@@ -252,7 +253,7 @@ async def test_scenario_74_deleted_elite_role_in_guild_does_not_abort_other_cate
             alice.id, guild.id, last_week,
         )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
 
     # Simulate create_role blocked by missing manage_roles while add_roles still works on existing roles
     async def forbidden_create_role(**kwargs):
@@ -322,7 +323,7 @@ async def test_scenario_90_zero_value_categories_never_produce_winners(e2e_env, 
         "media": [],
     }
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     cog = ElitesCog(bot)
     await cog.service.run_weekly_elites(guild, now=monday)
 
@@ -404,7 +405,7 @@ async def test_scenario_92_repeat_winner_keeps_role_without_remove_or_readd(e2e_
     monkeypatch.setattr(alice, "remove_roles", spy_remove)
     monkeypatch.setattr(alice, "add_roles", spy_add)
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     cog = ElitesCog(bot)
     await cog.service.run_weekly_elites(guild, now=monday)
 
@@ -421,7 +422,7 @@ async def test_scenario_93_solo_voice_stream_video_and_alt_only_room_award_zero_
     bob = guild.add_member(222, "bob")
     monkeypatch.setattr(Config, "USER_MAPPING", {alt_alice.id: alice.id})
 
-    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -466,7 +467,7 @@ async def test_scenario_94_reaction_spam_per_message_dedup_and_cooldown_enforced
     m3 = FakeMessage(9103, refs["general"], bob, content="msg 3")
     refs["general"].messages.extend([m1, m2, m3])
 
-    t0 = datetime.datetime(2026, 12, 13, 19, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 19, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.activity.utc_now", lambda: now_ref["t"])
 
@@ -510,7 +511,7 @@ async def test_scenario_95_copy_paste_repeated_words_and_duplicate_messages_bloc
     bob = guild.add_member(222, "bob")
     monkeypatch.setattr(Config, "MESSAGE_DUPLICATE_WINDOW_SECONDS", 300)
 
-    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.activity.utc_now", lambda: now_ref["t"])
 

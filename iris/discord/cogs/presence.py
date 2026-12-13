@@ -7,7 +7,6 @@ from discord.ext import commands, tasks
 from iris.config import Config, Messages, log
 from iris.ui.spotlight import get_category_labels
 
-
 _PRESENCE_CACHE_TTL_SECONDS = 600.0
 
 
@@ -20,12 +19,12 @@ class PresenceCog(commands.Cog):
         self._elites_cache: tuple[tuple[int, ...], float, dict[str, int]] | None = None
         self._top_game_cache: tuple[int, int, float, str | None] | None = None
 
-    def cog_load(self):
+    async def cog_load(self) -> None:
         if not self.presence_task.is_running():
             self.presence_task.change_interval(minutes=Config.PRESENCE_ROTATION_MINUTES)
             self.presence_task.start()
 
-    def cog_unload(self):
+    async def cog_unload(self) -> None:
         self.presence_task.cancel()
 
     @tasks.loop(minutes=5)
@@ -46,7 +45,7 @@ class PresenceCog(commands.Cog):
             if category == "stats":
                 stat_type = random.choice(["players", "voice", "games"])
                 if stat_type == "players":
-                    playing = {mid for (mid, _gid, game) in self.bot.tracker.active_sessions.keys() if game != "Spotify"}
+                    playing = {mid for (mid, _gid, game) in self.bot.tracker.active_sessions if game != "Spotify"}
                     activity = discord.Activity(
                         type=discord.ActivityType.watching,
                         name=Messages.PRESENCE_WATCHING_PLAYERS.replace("{count}", str(len(playing))),
@@ -58,7 +57,7 @@ class PresenceCog(commands.Cog):
                         name=Messages.PRESENCE_LISTENING_VOICE.replace("{count}", str(count)),
                     )
                 else:
-                    active_games = {game for (_mid, _gid, game) in self.bot.tracker.active_sessions.keys() if game != "Spotify"}
+                    active_games = {game for (_mid, _gid, game) in self.bot.tracker.active_sessions if game != "Spotify"}
                     activity = discord.Activity(
                         type=discord.ActivityType.watching,
                         name=Messages.PRESENCE_TRACKING_GAMES.replace("{count}", str(len(active_games))),
@@ -128,7 +127,7 @@ class PresenceCog(commands.Cog):
                 activity = discord.Activity(type=discord.ActivityType.watching, name=random.choice(sassy_msgs))
 
             if activity:
-                if len(activity.name) > 35:
+                if activity.name and len(activity.name) > 35:
                     activity.name = activity.name[:32] + "..."
                 await self.bot.change_presence(activity=activity)
                 log.debug(f"Presence updated to: {activity.name}")

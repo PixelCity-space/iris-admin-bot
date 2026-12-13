@@ -1,9 +1,9 @@
 """Root pytest configuration bootstrapping example configs on fresh clones/CI."""
 
 import os
-from pathlib import Path
 import shutil
 import tempfile
+from pathlib import Path
 
 _TEMP_CONFIG_DIR: str | None = None
 

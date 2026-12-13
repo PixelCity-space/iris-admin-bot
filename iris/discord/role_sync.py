@@ -130,12 +130,13 @@ def _preflight_can_edit_roles(
     bot_member = getattr(guild, "me", None)
     if bot_member is None:
         return True
+    guild_name = guild.name if guild is not None else "<no guild>"
 
     perms = getattr(bot_member, "guild_permissions", None)
     if perms is not None and not perms.manage_roles:
         log.warning(
             f"Forbidden: Could not update {role_label} [{role_desc}] for "
-            f"{member.display_name} ({member.id}) in {guild.name}: Missing manage_roles."
+            f"{member.display_name} ({member.id}) in {guild_name}: Missing manage_roles."
         )
         return False
 
@@ -145,13 +146,13 @@ def _preflight_can_edit_roles(
         if getattr(role, "managed", False):
             log.warning(
                 f"Forbidden: Could not update {role_label} [{role_desc}] for "
-                f"{member.display_name} ({member.id}) in {guild.name}: Role '{role.name}' ({role.id}) is managed."
+                f"{member.display_name} ({member.id}) in {guild_name}: Role '{role.name}' ({role.id}) is managed."
             )
             return False
         if bot_top is not None and not is_guild_owner and getattr(role, "position", 0) >= bot_top.position:
             log.warning(
                 f"Forbidden: Could not update {role_label} [{role_desc}] for "
-                f"{member.display_name} ({member.id}) in {guild.name}: "
+                f"{member.display_name} ({member.id}) in {guild_name}: "
                 f"Role '{role.name}' ({role.id}) hierarchy >= bot top role."
             )
             return False

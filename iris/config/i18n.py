@@ -2,6 +2,7 @@
 
 import json
 import os
+from typing import TYPE_CHECKING
 
 from iris.config.logging import log
 from iris.config.settings import Config
@@ -65,7 +66,7 @@ def load_locales() -> None:
             lang_code = filename[:-5].lower()
             path = os.path.join(locales_path, filename)
             try:
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, encoding="utf-8") as f:
                     data = json.load(f)
             except Exception as e:
                 log.error(f"Error loading locale {path}: {e}", exc_info=True)
@@ -139,7 +140,13 @@ def get_feedback(key: str, **kwargs) -> str:
     return f"{emoji_str} {text}".strip()
 
 
-class Messages:
+class _MessagesMeta(type):
+    if TYPE_CHECKING:
+
+        def __getattr__(cls, name: str) -> str: ...
+
+
+class Messages(metaclass=_MessagesMeta):
     """Dynamic localization container populated from locale JSON files."""
 
     @classmethod

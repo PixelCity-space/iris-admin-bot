@@ -1,11 +1,11 @@
 import asyncio
-from collections import OrderedDict
-from functools import lru_cache
 import hashlib
 import io
 import os
 import random
 import time
+from collections import OrderedDict
+from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import aiohttp
@@ -47,10 +47,10 @@ async def fetch_image(
     if use_cache:
         cached = _REMOTE_IMAGE_CACHE.get(url)
         if cached is not None:
-            ts, data = cached
+            ts, cached_data = cached
             if (time.monotonic() - ts) < _REMOTE_IMAGE_TTL_SECONDS:
                 _REMOTE_IMAGE_CACHE.move_to_end(url)
-                return data
+                return cached_data
             _REMOTE_IMAGE_CACHE.pop(url, None)
 
     timeout = aiohttp.ClientTimeout(total=15)
@@ -105,15 +105,28 @@ def _read_local_image(path_str: str) -> bytes | None:
     return None
 
 
-def hex_to_rgba(hex_color, default=(255, 255, 255, 255)):
+def hex_to_rgba(
+    hex_color: object,
+    default: tuple[int, int, int, int] = (255, 255, 255, 255),
+) -> tuple[int, int, int, int]:
     if not isinstance(hex_color, str):
         return default
     hex_color = hex_color.lstrip("#")
     try:
         if len(hex_color) == 6:
-            return tuple(int(hex_color[i:i + 2], 16) for i in (0, 2, 4)) + (255,)
+            return (
+                int(hex_color[0:2], 16),
+                int(hex_color[2:4], 16),
+                int(hex_color[4:6], 16),
+                255,
+            )
         if len(hex_color) == 8:
-            return tuple(int(hex_color[i:i + 2], 16) for i in (0, 2, 4, 6))
+            return (
+                int(hex_color[0:2], 16),
+                int(hex_color[2:4], 16),
+                int(hex_color[4:6], 16),
+                int(hex_color[6:8], 16),
+            )
     except ValueError:
         log.warning(f"Invalid hex color '{hex_color}', falling back to {default}")
     return default
@@ -141,7 +154,7 @@ def _create_avatar_ring_base(ring_size: int, ring_color_rgba: tuple[int, int, in
 
 
 def _get_outer_card_layer(width: int, height: int, card_bg_color_hex: str) -> Image.Image:
-    key = (width, height, str(card_bg_color_hex))
+    key = (width, height, card_bg_color_hex)
     cached = _OUTER_CARD_CACHE.get(key)
     if cached is not None:
         _OUTER_CARD_CACHE.move_to_end(key)
@@ -165,7 +178,7 @@ def _prepare_bg_layer(
     bg_cache_id: str | None = None,
 ) -> Image.Image | None:
     digest_or_id: str | bytes = bg_cache_id if bg_cache_id is not None else hashlib.blake2b(bg_bytes, digest_size=16).digest()
-    cache_key = (digest_or_id, inner_width, inner_height, str(overlay_color_hex), int(overlay_opacity))
+    cache_key = (digest_or_id, inner_width, inner_height, overlay_color_hex, overlay_opacity)
     cached = _PREPARED_BG_CACHE.get(cache_key)
     if cached is not None:
         _PREPARED_BG_CACHE.move_to_end(cache_key)
@@ -177,16 +190,16 @@ def _prepare_bg_layer(
         aspect_target = inner_width / inner_height
         if aspect_bg > aspect_target:
             new_width = int(aspect_bg * inner_height)
-            bg_image = bg_image.resize((new_width, inner_height), Image.LANCZOS)
+            bg_image = bg_image.resize((new_width, inner_height), Image.Resampling.LANCZOS)
             left = (new_width - inner_width) // 2
             inner_bg = bg_image.crop((left, 0, left + inner_width, inner_height))
         else:
             new_height = int(inner_width / aspect_bg)
-            bg_image = bg_image.resize((inner_width, new_height), Image.LANCZOS)
+            bg_image = bg_image.resize((inner_width, new_height), Image.Resampling.LANCZOS)
             top = (new_height - inner_height) // 2
             inner_bg = bg_image.crop((0, top, inner_width, top + inner_height))
 
-        opacity = max(0, min(255, int(overlay_opacity)))
+        opacity = max(0, min(255, overlay_opacity))
         overlay_rgba = hex_to_rgba(overlay_color_hex, (0, 0, 0, 255))
         dark_overlay = Image.new("RGBA", inner_bg.size, (overlay_rgba[0], overlay_rgba[1], overlay_rgba[2], opacity))
         inner_bg = Image.alpha_composite(inner_bg, dark_overlay)
@@ -255,7 +268,7 @@ def _fit_text(
     start_size: int,
     min_size: int,
     max_width: int,
-) -> tuple[str, object, float, float]:
+) -> tuple[str, ImageFont.FreeTypeFont | ImageFont.ImageFont, float, float]:
     size = max(start_size, min_size)
     font = _load_font(font_path, size)
     tw, th = _measure_text(draw, text, font, size)
@@ -336,7 +349,7 @@ def _render_welcome_card_sync(
     else:
         avatar = Image.new("RGBA", (150, 150), (100, 100, 100, 255))
 
-    avatar = avatar.resize((avatar_size, avatar_size), Image.LANCZOS)
+    avatar = avatar.resize((avatar_size, avatar_size), Image.Resampling.LANCZOS)
     avatar.putalpha(_create_circle_mask(avatar_size))
 
     ring_size = avatar_size + 8

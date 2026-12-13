@@ -1,5 +1,6 @@
 """E2E Scenarios 83-89: Embed Notifications, Channel Migration, Multi-Row Role Panels, Bar Charts, and Departed Exports."""
 
+import datetime
 import json
 from types import SimpleNamespace
 
@@ -175,8 +176,7 @@ async def test_scenario_88_server_analysis_bar_charts_and_empty_period_notice(e2
     assert inter_empty.replies[0]["content"] is not None
 
     # Populate messages and voice sessions, then render all 3 bar chart modes!
-    import datetime
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     await db.archive.insert_message(1, guild.id, refs["general"].id, alice.id, alice.name, False, "hello", "", now)
     await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=20), 2.0, False, None)
     await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, 2.0, False, None, True)

@@ -16,6 +16,7 @@ from tests.e2e.fakes import FakeInteraction
 
 def _extract_view_texts_and_buttons(view: discord.ui.LayoutView) -> tuple[list[str], dict[str, discord.ui.Button]]:
     container = view.children[0]
+    assert isinstance(container, discord.ui.Container)
     texts: list[str] = []
     buttons: dict[str, discord.ui.Button] = {}
     for item in container.children:
@@ -40,7 +41,7 @@ async def test_scenario_21_me_builds_full_profile_without_leaderboard_scan(e2e_e
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=120.0)
     await db.activity.add_spotify_minutes(alice.id, guild.id, 45.0)
     await db.activity.log_reaction_interaction(alice.id, bob.id, guild.id, refs["general"].id, 10, "🔥")
-    t_now = datetime.datetime.now(datetime.timezone.utc)
+    t_now = datetime.datetime.now(datetime.UTC)
     await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, t_now - datetime.timedelta(minutes=30), 2.0, False, None)
     await db.voice.finalize_voice_session_tx(
         alice.id, guild.id, refs["voice1"].id, t_now, 2.0, False, None, True, overlap_fn=lambda _s: [(bob.id, 30.0)]
@@ -48,7 +49,7 @@ async def test_scenario_21_me_builds_full_profile_without_leaderboard_scan(e2e_e
     await db.games.add_game_minutes(alice.id, guild.id, "WoW", 90.0)
 
     bot.voice_tracker.active_sessions[(guild.id, alice.id)] = VoiceSession(
-        started_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5),
+        started_at=datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=5),
         multiplier=2.0,
         is_streaming=False,
         stream_name="Voice",
@@ -182,7 +183,7 @@ async def test_scenario_26_monday_elites_run_silently_once_per_day(e2e_env, monk
     )
     monkeypatch.setattr(Config, "update_elite_role_ids", lambda updates: True)
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
 
     last_week_day = datetime.date(2026, 12, 10)
@@ -214,7 +215,7 @@ async def test_scenario_27_excluded_top_candidate_skipped_for_next_eligible(e2e_
     alice = guild.add_member(111, "alice", roles=[guild.default_role, refs["r_s1"]])
     bob = guild.add_member(222, "bob")
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
     monkeypatch.setattr(
         Config,
@@ -271,7 +272,7 @@ async def test_scenario_28_multi_category_monday_win_triggers_goat_role(e2e_env,
         [(alice.id, guild.id, "spotify", datetime.date(2026, 11, 2 + i * 7)) for i in range(3)]
     )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes, stream_minutes) VALUES ($1, $2, 0, $3, 100, 80)",
@@ -290,7 +291,7 @@ async def test_scenario_29_elites_command_midweek_and_tab_switch(e2e_env, monkey
     alice = guild.add_member(111, "alice", display_name="Alice")
     bob = guild.add_member(222, "bob", display_name="Bob")
 
-    wednesday = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.timezone.utc)
+    wednesday = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: wednesday)
 
     today_d = datetime.date(2026, 12, 16)
@@ -359,7 +360,7 @@ async def test_spotlight_weekly_view_renders_role_badge_runner_up_and_countdown(
 
     silur = guild.add_member(111, "silur", display_name="Silur")
     shady = guild.add_member(222, "shady", display_name="Shady")
-    wednesday = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.timezone.utc)
+    wednesday = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: wednesday)
 
     today_d = datetime.date(2026, 12, 16)
@@ -382,7 +383,7 @@ async def test_spotlight_weekly_view_renders_role_badge_runner_up_and_countdown(
     texts, _btns = _extract_view_texts_and_buttons(view)
     joined = "\n".join(texts)
 
-    expected_close_ts = int(datetime.datetime(2026, 12, 21, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+    expected_close_ts = int(datetime.datetime(2026, 12, 21, 0, 0, tzinfo=datetime.UTC).timestamp())
     assert f"<t:{expected_close_ts}:R>" in joined
     assert "12.14.–12.20." in joined
     assert f"<@&{r_spot.id}>" in joined

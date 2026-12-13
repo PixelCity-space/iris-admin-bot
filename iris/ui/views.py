@@ -16,7 +16,7 @@ class ModernLeaderboardView(discord.ui.LayoutView):
 
     def setup_layout(self, items):
         title_text = Messages.get_lb_title(self.timeframe)
-        container_items = [
+        container_items: list[discord.ui.Item] = [
             discord.ui.TextDisplay(f"# {title_text}"),
             discord.ui.Separator(),
         ]
@@ -89,7 +89,7 @@ class ModernProfileView(discord.ui.LayoutView):
             if profile.rank is not None
             else Messages.PROFILE_UNRANKED
         )
-        container_items = [
+        container_items: list[discord.ui.Item] = [
             discord.ui.Section(
                 f"# {user.display_name} • {rank_label}\n{Messages.PROFILE_SUBTITLE}",
                 accessory=discord.ui.Thumbnail(user.display_avatar.url),

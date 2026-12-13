@@ -16,12 +16,12 @@ from iris.services.voice_tracker import VoiceTracker
 
 
 def _forbidden(reason: str = "Missing Permissions") -> discord.Forbidden:
-    resp = SimpleNamespace(status=403, reason=reason)
+    resp: Any = SimpleNamespace(status=403, reason=reason)
     return discord.Forbidden(resp, reason)
 
 
 def _not_found(reason: str = "Unknown Message") -> discord.NotFound:
-    resp = SimpleNamespace(status=404, reason=reason)
+    resp: Any = SimpleNamespace(status=404, reason=reason)
     return discord.NotFound(resp, reason)
 
 
@@ -124,8 +124,8 @@ class FakeMember:
         self.nick = None
         self.guild = guild
         self.bot = bot
-        self.joined_at = joined_at or datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc)
-        self.created_at = created_at or datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc)
+        self.joined_at = joined_at or datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC)
+        self.created_at = created_at or datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
         self.roles: list[FakeRole] = list(roles) if roles is not None else [guild.default_role]
         self.activities: list[Any] = []
         self.voice: FakeVoiceState | None = None
@@ -187,8 +187,8 @@ class FakeMessage:
     def __init__(
         self,
         message_id: int,
-        channel: "FakeChannel",
-        author: FakeMember,
+        channel: Any,
+        author: Any,
         content: str = "",
         attachments: list[Any] | None = None,
         embeds: list[discord.Embed] | None = None,
@@ -209,7 +209,7 @@ class FakeMessage:
             view.to_components() if view is not None and hasattr(view, "to_components") else []
         )
         self.files = files or []
-        self.created_at = created_at or datetime.datetime.now(datetime.timezone.utc)
+        self.created_at = created_at or datetime.datetime.now(datetime.UTC)
         self.type = msg_type
         self.reactions_added: list[str] = []
         self.reactions: list[FakeReaction] = []
@@ -231,8 +231,8 @@ class FakeMessage:
             self.channel.messages.remove(self)
 
     async def add_reaction(self, emoji: str) -> None:
-        self.reactions_added.append(str(emoji))
-        self.reactions.append(FakeReaction(str(emoji)))
+        self.reactions_added.append(emoji)
+        self.reactions.append(FakeReaction(emoji))
 
     async def clear_reactions(self) -> None:
         self.reactions.clear()
@@ -475,6 +475,8 @@ class FakeInteraction:
     ):
         self.guild = guild
         self.guild_id = guild.id
+        self.client: Any = None
+        self.created_at = datetime.datetime.now(datetime.UTC)
         self.user = user
         self.channel = channel or (guild.text_channels[0] if guild.text_channels else None)
         self.channel_id = self.channel.id if self.channel else None

@@ -1,5 +1,7 @@
 """Persistent interactive panel builders and Discord component-tree diff helpers."""
 
+from typing import Any
+
 import discord
 from discord.ui import ActionRow, Container, LayoutView, MediaGallery, Section, Separator, TextDisplay, Thumbnail
 
@@ -32,33 +34,43 @@ class ReactionRoleButton(discord.ui.Button):
         super().__init__(style=style, label=label, emoji=emoji, custom_id=f"rr_btn:{role_id}")
 
 
-def _normalize_component_dict(data: dict) -> dict:
-    normalized = {}
+def _normalize_value(val: Any) -> Any:
+    to_dict = getattr(val, "to_dict", None)
+    if callable(to_dict):
+        raw = to_dict()
+        if isinstance(raw, dict):
+            return _normalize_component_dict(raw)
+        return raw
+    if isinstance(val, dict):
+        return _normalize_component_dict(val)
+    return val
+
+
+def _normalize_component_dict(data: dict[str, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
     for k, v in data.items():
         if k == "id":
             continue
         if isinstance(v, list):
-            normalized[k] = [
-                _normalize_component_dict(item.to_dict() if hasattr(item, "to_dict") else item)
-                if (hasattr(item, "to_dict") or isinstance(item, dict))
-                else item
-                for item in v
-            ]
-        elif hasattr(v, "to_dict"):
-            normalized[k] = _normalize_component_dict(v.to_dict())
-        elif isinstance(v, dict):
-            normalized[k] = _normalize_component_dict(v)
+            normalized[k] = [_normalize_value(item) for item in v]
         else:
-            normalized[k] = v
+            normalized[k] = _normalize_value(v)
     return normalized
 
 
 def normalize_component_tree(items) -> list[dict]:
     """Normalize a serialized component tree by stripping server-assigned IDs for equality checks."""
-    return [
-        _normalize_component_dict(item.to_dict() if hasattr(item, "to_dict") else dict(item))
-        for item in (items or ())
-    ]
+    out: list[dict] = []
+    for item in items or ():
+        to_dict = getattr(item, "to_dict", None)
+        raw = to_dict() if callable(to_dict) else dict(item)
+        if isinstance(raw, dict):
+            out.append(_normalize_component_dict(raw))
+    return out
+
+
+def _new_action_row() -> ActionRow[Any]:
+    return ActionRow()
 
 
 def build_reaction_role_panel_view(
@@ -68,7 +80,7 @@ def build_reaction_role_panel_view(
 ) -> LayoutView:
     """Build the LayoutView for a reaction-role or button-role panel."""
     view = LayoutView()
-    container = Container(
+    container: Container[Any] = Container(
         accent_color=discord.Color(parse_color(config_data.get("color", "0x5865F2"), 0x5865F2))
     )
 
@@ -103,14 +115,14 @@ def build_reaction_role_panel_view(
                 container.add_item(TextDisplay(quote_prefix + "\n".join(lines)))
     else:
         row_size = min(max(int(config_data.get("row_size", 5)), 1), 5)
-        current_row = ActionRow()
+        current_row = _new_action_row()
         for m_idx, mapping in enumerate(mappings):
             role_id = mapping.get("role_id")
             if not role_id:
                 continue
             if m_idx > 0 and m_idx % row_size == 0:
                 container.add_item(current_row)
-                current_row = ActionRow()
+                current_row = _new_action_row()
             raw_style = mapping.get("style")
             style_str = (raw_style if raw_style is not None else "secondary").lower()
             if style_str not in BUTTON_STYLE_MAP:

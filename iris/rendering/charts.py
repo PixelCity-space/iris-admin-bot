@@ -1,7 +1,7 @@
 import asyncio
-from collections import OrderedDict
 import io
 import threading
+from collections import OrderedDict
 
 import matplotlib
 

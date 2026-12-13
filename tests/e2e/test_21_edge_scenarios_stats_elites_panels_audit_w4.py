@@ -43,7 +43,7 @@ async def test_edge_25_slash_top_cooldown_blocks_spam_while_buttons_still_work(e
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=25.0)
     cog = StatsCog(bot)
 
-    t_now = datetime.datetime.now(datetime.timezone.utc)
+    t_now = datetime.datetime.now(datetime.UTC)
     inter1 = FakeInteraction(guild, alice)
     inter1.created_at = t_now
     for chk in cog.top.checks:
@@ -92,12 +92,12 @@ async def test_edge_27_me_during_streaming_merges_buffered_chat_and_live_voice_i
     events_cog = EventsCog(bot)
     stats_cog = StatsCog(bot)
 
-    t0 = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)
+    t0 = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=10)
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: t0)
 
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=20.0)
 
-    events_cog.cog_load()
+    await events_cog.cog_load()
     try:
         await events_cog.on_message(FakeMessage(92701, refs["general"], alice, content="live chat buffered"))
         move_member_voice(bob, refs["voice1"])
@@ -115,7 +115,7 @@ async def test_edge_27_me_during_streaming_merges_buffered_chat_and_live_voice_i
         row = await db.activity.get_user_data(alice.id, guild.id)
         assert row["message_count"] == 2
     finally:
-        events_cog.cog_unload()
+        await events_cog.cog_unload()
 
 
 async def test_edge_28_empty_server_analysis_is_not_cached_before_data_arrives(e2e_env):
@@ -128,7 +128,7 @@ async def test_edge_28_empty_server_analysis_is_not_cached_before_data_arrives(e
     assert inter1.replies[0]["content"] == Messages.LB_EMPTY
 
     await db.archive.insert_message(
-        92801, guild.id, refs["general"].id, alice.id, alice.name, False, "first!", "", datetime.datetime.now(datetime.timezone.utc)
+        92801, guild.id, refs["general"].id, alice.id, alice.name, False, "first!", "", datetime.datetime.now(datetime.UTC)
     )
     inter2 = FakeInteraction(guild, alice)
     await cog.server_analysis.callback(cog, inter2, type="peak", timeframe="7")
@@ -139,7 +139,7 @@ async def test_edge_28_empty_server_analysis_is_not_cached_before_data_arrives(e
 async def test_edge_29_deleted_channel_and_departed_user_safe_in_analysis_and_export(e2e_env):
     bot, guild, db, refs = e2e_env
     owner = guild.add_member(1, "owner")
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
 
     deleted_ch_id = 999888
     departed_uid = 777666
@@ -166,7 +166,7 @@ async def test_edge_30_export_members_sorts_stages_and_computes_accurate_countdo
     m_s1 = guild.add_member(12, "s1_user", display_name="Stage1User", roles=[guild.default_role, refs["r_s1"]])
     m_norm = guild.add_member(13, "norm_user", display_name="NormalUser")
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     await db.activity.update_activity(m_s2.id, guild.id)
     await db.activity.set_returned_at(m_s2.id, guild.id, now - datetime.timedelta(days=3))
     await db.activity.update_activity(m_s1.id, guild.id)
@@ -273,7 +273,7 @@ async def test_edge_33_losing_weekly_category_removes_weekly_role_but_preserves_
             datetime.date(2026, 12, 10),
         )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     cog = ElitesCog(bot)
     await cog.service.run_weekly_elites(guild, now=monday)
 
@@ -285,7 +285,7 @@ async def test_edge_33_losing_weekly_category_removes_weekly_role_but_preserves_
 async def test_edge_34_midweek_elites_zero_activity_never_shows_leading_badge(e2e_env, monkeypatch):
     bot, guild, _db, _refs = e2e_env
     alice = guild.add_member(111, "alice")
-    wednesday = datetime.datetime(2026, 12, 16, 14, 0, tzinfo=datetime.timezone.utc)
+    wednesday = datetime.datetime(2026, 12, 16, 14, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: wednesday)
 
     cog = ElitesCog(bot)
@@ -474,7 +474,7 @@ async def test_edge_40_reboosting_after_dedup_window_fires_second_alert_while_ni
         id=alice.id,
         bot=False,
         guild=guild,
-        premium_since=datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc),
+        premium_since=datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC),
         display_name="alice",
         display_avatar=alice.display_avatar,
         mention=alice.mention,
@@ -505,7 +505,7 @@ async def test_edge_40_reboosting_after_dedup_window_fires_second_alert_while_ni
         id=alice.id,
         bot=False,
         guild=guild,
-        premium_since=datetime.datetime(2026, 12, 13, 12, 1, tzinfo=datetime.timezone.utc),
+        premium_since=datetime.datetime(2026, 12, 13, 12, 1, tzinfo=datetime.UTC),
         display_name="AliceNick",
         display_avatar=alice.display_avatar,
         mention=alice.mention,
@@ -541,7 +541,7 @@ async def test_edge_42_sequential_uncached_edits_preserve_incremental_diffs(e2e_
     monkeypatch.setattr(Config, "LOGGING", {**Config.LOGGING, "archive": {"enabled": True, "retention_days": 30}})
 
     await db.archive.insert_message(
-        94201, guild.id, refs["general"].id, alice.id, alice.name, False, "v1", "", datetime.datetime.now(datetime.timezone.utc)
+        94201, guild.id, refs["general"].id, alice.id, alice.name, False, "v1", "", datetime.datetime.now(datetime.UTC)
     )
     log_cog = LoggingCog(bot)
 
@@ -563,7 +563,7 @@ async def test_edge_43_simultaneous_role_name_and_color_logs_once_while_perm_onl
     mod = guild.add_member(2, "mod")
     role = guild.add_role(4500, "Member", color=0x111111, position=2)
     guild.audit_entries.append(
-        SimpleNamespace(action=discord.AuditLogAction.role_update, target=role, user=mod, created_at=datetime.datetime.now(datetime.timezone.utc))
+        SimpleNamespace(action=discord.AuditLogAction.role_update, target=role, user=mod, created_at=datetime.datetime.now(datetime.UTC))
     )
 
     log_cog = LoggingCog(bot)
@@ -602,7 +602,7 @@ async def test_edge_44_uncached_deleted_attachment_only_message_uses_empty_place
     monkeypatch.setattr(Config, "LOGGING", {**Config.LOGGING, "archive": {"enabled": True, "retention_days": 30}})
 
     await db.archive.insert_message(
-        94401, guild.id, refs["general"].id, alice.id, alice.name, False, "", "https://cdn/img.png", datetime.datetime.now(datetime.timezone.utc)
+        94401, guild.id, refs["general"].id, alice.id, alice.name, False, "", "https://cdn/img.png", datetime.datetime.now(datetime.UTC)
     )
     log_cog = LoggingCog(bot)
     await log_cog.on_raw_message_delete(
@@ -622,11 +622,11 @@ async def test_edge_45_archive_outage_recovery_preserves_order_and_prune_keeps_s
 
     await db.archive.update_sync_state(guild.id, refs["general"].id, 1000, True)
     cog = ArchiveCog(bot)
-    cog.cog_load()
+    await cog.cog_load()
     try:
         for idx in range(1, 5):
             await cog.on_message(
-                FakeMessage(94500 + idx, refs["general"], alice, content=f"live {idx}", created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=45))
+                FakeMessage(94500 + idx, refs["general"], alice, content=f"live {idx}", created_at=datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=45))
             )
 
         async def boom(_records):
@@ -651,4 +651,4 @@ async def test_edge_45_archive_outage_recovery_preserves_order_and_prune_keeps_s
         states = await db.archive.get_sync_states_for_guild(guild.id)
         assert states[refs["general"].id]["is_completed"] is True
     finally:
-        cog.cog_unload()
+        await cog.cog_unload()

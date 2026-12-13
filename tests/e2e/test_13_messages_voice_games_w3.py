@@ -22,7 +22,7 @@ def _listening_spotify():
 async def test_scenario_101_consecutive_empty_text_media_posts_bypass_duplicate_filter(e2e_env, monkeypatch):
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.services.activity.utc_now", lambda: now)
 
     cog = EventsCog(bot)
@@ -64,7 +64,7 @@ async def test_scenario_102_dm_ignored_and_guild_thread_scored_cleanly(e2e_env):
 async def test_scenario_103_alternating_short_chat_replies_are_not_suppressed(e2e_env, monkeypatch):
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    now = datetime.datetime(2026, 12, 13, 12, 5, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 12, 13, 12, 5, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.services.activity.utc_now", lambda: now)
 
     cog = EventsCog(bot)
@@ -86,7 +86,7 @@ async def test_scenario_105_peer_join_then_leave_splits_solo_peer_solo_slices(e2
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 13, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 13, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -119,7 +119,7 @@ async def test_scenario_106_main_and_alt_together_without_third_peer_score_zero_
     alt_alice = guild.add_member(200, "alt_alice")
     monkeypatch.setattr(Config, "USER_MAPPING", {alt_alice.id: main_alice.id})
 
-    t0 = datetime.datetime(2026, 12, 13, 14, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 14, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -145,7 +145,7 @@ async def test_scenario_107_stream_fallback_name_and_midstream_game_launch_split
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 15, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 15, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -173,7 +173,7 @@ async def test_scenario_108_startup_recovery_restores_solo_session_at_multiplier
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 16, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 16, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0 + datetime.timedelta(minutes=10)}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
     monkeypatch.setattr("iris.discord.cogs.events.utc_now", lambda: now_ref["t"])
@@ -202,7 +202,7 @@ async def test_scenario_109_basic_member_skips_excluded_roles_while_awarding_pee
     alice = guild.add_member(111, "alice", roles=[guild.default_role, refs["r_exempt"]])
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 17, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 17, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -230,7 +230,7 @@ async def test_scenario_110_startup_batch_game_sync_reconciles_stale_and_assigns
     m3 = guild.add_member(113, "m3")
     m4 = guild.add_member(114, "m4")
 
-    t_old = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.timezone.utc)
+    t_old = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.UTC)
     t_now = t_old + datetime.timedelta(minutes=12)
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: t_now)
     monkeypatch.setattr("iris.discord.cogs.events.utc_now", lambda: t_now)
@@ -292,7 +292,7 @@ async def test_scenario_112_custom_game_role_prefix_assigns_unconfigured_game_ro
     r_hk = guild.add_role(4050, "Player: Hollow Knight", position=2)
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 
@@ -319,7 +319,7 @@ async def test_scenario_113_simultaneous_spotify_game_and_voice_stream_isolate_s
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 19, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 19, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
@@ -365,14 +365,14 @@ async def test_scenario_114_sub_6s_blip_does_not_refresh_last_played_while_valid
     r_wow = guild.add_role(4001, "WoW", position=2)
     alice = guild.add_member(111, "alice", roles=[guild.default_role, r_wow])
 
-    stale_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=59)).replace(tzinfo=None)
+    stale_ts = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=59)).replace(tzinfo=None)
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO game_activity (user_id, guild_id, role_name, last_played, total_minutes, bot_assigned) VALUES ($1, $2, 'WoW', $3, 60, 1)",
             alice.id, guild.id, stale_ts,
         )
 
-    t_base = datetime.datetime.now(datetime.timezone.utc)
+    t_base = datetime.datetime.now(datetime.UTC)
     now_ref = {"t": t_base}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 

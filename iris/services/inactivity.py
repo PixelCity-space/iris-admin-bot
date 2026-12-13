@@ -1,6 +1,7 @@
 """Inactivity stage role transitions and Basic Member role award logic."""
 
 import asyncio
+import datetime
 from collections import OrderedDict
 
 import discord
@@ -23,11 +24,11 @@ class InactivityService:
 
     def __init__(self, bot):
         self.bot = bot
-        self._stage2_returned_at: OrderedDict[tuple[int, int], object] = OrderedDict()
+        self._stage2_returned_at: OrderedDict[tuple[int, int], datetime.datetime | None] = OrderedDict()
         self._warned_missing_stage1: set[int] = set()
         self._warned_missing_basic: set[int] = set()
 
-    def _cache_stage2_returned_at(self, key: tuple[int, int], value: object) -> None:
+    def _cache_stage2_returned_at(self, key: tuple[int, int], value: datetime.datetime | None) -> None:
         self._stage2_returned_at[key] = value
         self._stage2_returned_at.move_to_end(key)
         while len(self._stage2_returned_at) > _STAGE2_CACHE_MAX:
@@ -116,11 +117,13 @@ class InactivityService:
                     m, add=add_roles, remove=(stage1_role,), role_label="Stage 1/2 roles"
                 ):
                     set_returned_now = True
-            elif stage2_role and stage2_role in m.roles and returned_at:
+            elif stage2_role and stage2_role in m.roles and returned_at is not None:
                 delta = now - ensure_utc(returned_at)
-                if 60 <= delta.total_seconds() <= (Config.STAGE_2_GRACE_DAYS * 24 * 3600):
-                    if await safe_edit_member_roles(m, remove=(stage2_role,), role_label="Stage 2 role"):
-                        cleared_returned = True
+                if (
+                    60 <= delta.total_seconds() <= (Config.STAGE_2_GRACE_DAYS * 24 * 3600)
+                    and await safe_edit_member_roles(m, remove=(stage2_role,), role_label="Stage 2 role")
+                ):
+                    cleared_returned = True
 
         if set_returned_now:
             await self.db.activity.set_returned_at(main_id, member.guild.id, now)
@@ -186,62 +189,64 @@ class InactivityService:
     async def run_inactivity_check(self, guilds) -> None:
         now = utc_now()
         for guild in guilds:
-            r1 = guild.get_role(Config.STAGE_1_ROLE_ID)
-            r2 = guild.get_role(Config.STAGE_2_ROLE_ID)
-            if not r1:
-                if guild.id not in self._warned_missing_stage1:
-                    self._warned_missing_stage1.add(guild.id)
-                    log.warning(
-                        f"Inactivity check skipped for {guild.name} ({guild.id}): Stage 1 role {Config.STAGE_1_ROLE_ID} not found."
-                    )
+            await self._run_guild_inactivity_check(guild, now)
+
+    async def _run_guild_inactivity_check(self, guild: discord.Guild, now) -> None:
+        r1 = guild.get_role(Config.STAGE_1_ROLE_ID)
+        r2 = guild.get_role(Config.STAGE_2_ROLE_ID)
+        if not r1:
+            if guild.id not in self._warned_missing_stage1:
+                self._warned_missing_stage1.add(guild.id)
+                log.warning(
+                    f"Inactivity check skipped for {guild.name} ({guild.id}): Stage 1 role {Config.STAGE_1_ROLE_ID} not found."
+                )
+            return
+        self._warned_missing_stage1.discard(guild.id)
+
+        data = await self.db.activity.get_inactive_users(guild.id, Config.STAGE_1_DAYS)
+        sem = asyncio.Semaphore(3)
+        uids_to_clear: set[int] = set()
+        member_ops: list[tuple[int, dict, discord.Member]] = []
+        for uid, d in data.items():
+            if Config.get_main_id(uid) != uid:
                 continue
-            self._warned_missing_stage1.discard(guild.id)
+            for m in get_linked_accounts(guild, uid):
+                member_ops.append((uid, d, m))
+        pace_delay = 0.05 if len(member_ops) > 10 else 0.0
 
-            data = await self.db.activity.get_inactive_users(guild.id, Config.STAGE_1_DAYS)
-            sem = asyncio.Semaphore(3)
-            uids_to_clear: set[int] = set()
-            member_ops: list[tuple[int, dict, discord.Member]] = []
-            for uid, d in data.items():
-                if Config.get_main_id(uid) != uid:
-                    continue
-                for m in get_linked_accounts(guild, uid):
-                    member_ops.append((uid, d, m))
-            pace_delay = 0.05 if len(member_ops) > 10 else 0.0
+        async def _process_member_inactivity(uid: int, d: dict, m: discord.Member) -> None:
+            inactive_days = (now - ensure_utc(d["last_active"])).days
+            async with sem:
+                if inactive_days >= Config.STAGE_1_DAYS:
+                    if r1 not in m.roles:
+                        remove_roles = (r2,) if (r2 and r2 in m.roles) else ()
+                        if await safe_edit_member_roles(
+                            m, add=(r1,), remove=remove_roles, role_label="Stage 1/2 role"
+                        ):
+                            uids_to_clear.add(uid)
+                            self._stage2_returned_at.pop((guild.id, uid), None)
+                            log.info(
+                                f"Inactivity check: Assigned Stage 1 role '{r1.name}' to {m.display_name} ({inactive_days}d inactive) in {guild.name}."
+                            )
+                        if pace_delay:
+                            await asyncio.sleep(pace_delay)
+                elif d["returned_at"] and (now - ensure_utc(d["returned_at"])).days >= Config.STAGE_2_GRACE_DAYS:
+                    removed = True
+                    if r2 and r2 in m.roles:
+                        removed = await safe_edit_member_roles(
+                            m, remove=(r2,), role_label="Stage 2 role"
+                        )
+                        if removed:
+                            log.info(
+                                f"Inactivity check: Removed expired Stage 2 role '{r2.name}' from {m.display_name} in {guild.name}."
+                            )
+                        if pace_delay:
+                            await asyncio.sleep(pace_delay)
+                    if removed:
+                        uids_to_clear.add(uid)
+                        self._stage2_returned_at.pop((guild.id, uid), None)
 
-            async def _process_member_inactivity(uid: int, d: dict, m: discord.Member) -> None:
-                inactive_days = (now - ensure_utc(d["last_active"])).days
-                async with sem:
-                    if inactive_days >= Config.STAGE_1_DAYS:
-                        if r1 not in m.roles:
-                            remove_roles = (r2,) if (r2 and r2 in m.roles) else ()
-                            if await safe_edit_member_roles(
-                                m, add=(r1,), remove=remove_roles, role_label="Stage 1/2 role"
-                            ):
-                                uids_to_clear.add(uid)
-                                self._stage2_returned_at.pop((guild.id, uid), None)
-                                log.info(
-                                    f"Inactivity check: Assigned Stage 1 role '{r1.name}' to {m.display_name} ({inactive_days}d inactive) in {guild.name}."
-                                )
-                            if pace_delay:
-                                await asyncio.sleep(pace_delay)
-                    elif d["returned_at"]:
-                        if (now - ensure_utc(d["returned_at"])).days >= Config.STAGE_2_GRACE_DAYS:
-                            removed = True
-                            if r2 and r2 in m.roles:
-                                removed = await safe_edit_member_roles(
-                                    m, remove=(r2,), role_label="Stage 2 role"
-                                )
-                                if removed:
-                                    log.info(
-                                        f"Inactivity check: Removed expired Stage 2 role '{r2.name}' from {m.display_name} in {guild.name}."
-                                    )
-                                if pace_delay:
-                                    await asyncio.sleep(pace_delay)
-                            if removed:
-                                uids_to_clear.add(uid)
-                                self._stage2_returned_at.pop((guild.id, uid), None)
-
-            if member_ops:
-                await asyncio.gather(*(_process_member_inactivity(uid, d, m) for uid, d, m in member_ops))
-            if uids_to_clear:
-                await self.db.activity.clear_returned_at_batch(guild.id, list(uids_to_clear))
+        if member_ops:
+            await asyncio.gather(*(_process_member_inactivity(uid, d, m) for uid, d, m in member_ops))
+        if uids_to_clear:
+            await self.db.activity.clear_returned_at_batch(guild.id, list(uids_to_clear))

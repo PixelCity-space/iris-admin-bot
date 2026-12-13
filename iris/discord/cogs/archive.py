@@ -35,7 +35,7 @@ class ArchiveCog(commands.Cog):
         if is_completed:
             self._completed_sync_channels.add((guild_id, channel_id))
 
-    def cog_load(self):
+    async def cog_load(self) -> None:
         if not self.prune_archive_loop.is_running():
             self.prune_archive_loop.start()
         if not self.historical_sync_loop.is_running():
@@ -43,7 +43,7 @@ class ArchiveCog(commands.Cog):
         if not self.flush_archive_loop.is_running():
             self.flush_archive_loop.start()
 
-    def cog_unload(self):
+    async def cog_unload(self) -> None:
         self.prune_archive_loop.cancel()
         self.historical_sync_loop.cancel()
         self.flush_archive_loop.cancel()
@@ -109,12 +109,18 @@ class ArchiveCog(commands.Cog):
     async def before_prune(self):
         await self.bot.wait_until_ready()
 
+    def _set_historical_sync_interval(self, seconds: float) -> None:
+        sync_loop = self.historical_sync_loop
+        change_interval = getattr(sync_loop, "change_interval", None)
+        if callable(change_interval):
+            change_interval(seconds=seconds)
+
     @tasks.loop(seconds=60.0)
     async def historical_sync_loop(self):
         archive_cfg = Config.LOGGING.get("archive", {})
         sync_cfg = archive_cfg.get("historical_sync", {})
         if not sync_cfg.get("enabled", False) or not archive_cfg.get("enabled", False):
-            self.historical_sync_loop.change_interval(seconds=60.0)
+            self._set_historical_sync_interval(60.0)
             return
 
         delay = max(1, int(sync_cfg.get("delay_seconds", 10)))
@@ -154,19 +160,20 @@ class ArchiveCog(commands.Cog):
             if channel_to_sync:
                 break
 
-        if not channel_to_sync:
-            self.historical_sync_loop.change_interval(seconds=60.0)
+        if not channel_to_sync or sync_state is None:
+            self._set_historical_sync_interval(60.0)
             return
 
-        self.historical_sync_loop.change_interval(seconds=delay)
-        before_obj = discord.Object(id=sync_state["oldest_message_id"]) if sync_state["oldest_message_id"] else None
+        self._set_historical_sync_interval(delay)
+        oldest_msg_id = sync_state["oldest_message_id"]
+        before_obj = discord.Object(id=oldest_msg_id) if oldest_msg_id else None
         try:
             messages = [m async for m in channel_to_sync.history(limit=fetch_limit, before=before_obj)]
             if not messages:
                 await self._save_sync_state(
                     channel_to_sync.guild.id,
                     channel_to_sync.id,
-                    sync_state["oldest_message_id"],
+                    oldest_msg_id,
                     True,
                 )
                 log.info(f"Historical archive sync COMPLETED for #{channel_to_sync.name}")
@@ -203,7 +210,7 @@ class ArchiveCog(commands.Cog):
                 await self._save_sync_state(
                     channel_to_sync.guild.id,
                     channel_to_sync.id,
-                    sync_state["oldest_message_id"],
+                    oldest_msg_id,
                     True,
                 )
             except Exception as state_err:
@@ -223,13 +230,14 @@ class ArchiveCog(commands.Cog):
     async def on_message(self, message: discord.Message):
         if not Config.LOGGING.get("archive", {}).get("enabled", False):
             return
-        if not is_loggable_user(self.bot.user, message.author, bool(message.guild)):
+        guild = message.guild
+        if guild is None or not is_loggable_user(self.bot.user, message.author, True):
             return
         try:
             attachments = "\n".join(a.url for a in message.attachments) if message.attachments else ""
             record = (
                 message.id,
-                message.guild.id,
+                guild.id,
                 message.channel.id,
                 message.author.id,
                 message.author.name,
@@ -249,7 +257,7 @@ class ArchiveCog(commands.Cog):
                 await self.db.archive.insert_message(*record)
         except Exception as e:
             log.error(
-                f"Error archiving message {message.id} (guild={message.guild.id}, channel={message.channel.id}): {e}",
+                f"Error archiving message {message.id} (guild={guild.id}, channel={message.channel.id}): {e}",
                 exc_info=True,
             )
 

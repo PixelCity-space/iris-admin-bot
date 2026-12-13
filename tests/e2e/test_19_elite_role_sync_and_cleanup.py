@@ -188,7 +188,7 @@ async def test_config_validate_allows_zero_stage_id_when_role_sync_defined_and_s
     created = discord.utils.get(guild.roles, name="Signal Lost")
     assert created is not None
     assert created.color.value == 0x4B5563
-    assert Config.STAGE_1_ROLE_ID == created.id
+    assert created.id == Config.STAGE_1_ROLE_ID
     assert delete_calls == 0
 
 

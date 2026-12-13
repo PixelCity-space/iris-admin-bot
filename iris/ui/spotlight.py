@@ -1,6 +1,7 @@
 """Spotlight UI category metadata, metric formatting, personal progress, and LayoutViews."""
 
 import datetime
+from typing import Any
 
 import discord
 
@@ -24,7 +25,7 @@ def format_metric_value(cat_id: str, value: float | int) -> str:
     """Format a weekly Spotlight metric value with its localized unit."""
     specs = get_category_specs()
     unit = specs[cat_id][2] if cat_id in specs else ""
-    return f"{int(round(value))}{unit}"
+    return f"{round(value)}{unit}"
 
 
 def get_category_labels() -> dict[str, str]:
@@ -63,7 +64,7 @@ def build_personal_progress_lines(
 
 def _build_elites_nav_row(active_tab: str) -> discord.ui.ActionRow:
     """Build the 2-tab navigation row shared by weekly standings and GOAT log views."""
-    row = discord.ui.ActionRow()
+    row: discord.ui.ActionRow[Any] = discord.ui.ActionRow()
     for tab_id, label in [
         ("weekly", Messages.BTN_ELITES_WEEKLY),
         ("leaderboard", Messages.BTN_ELITES_GOAT),
@@ -131,7 +132,7 @@ class ModernElitesView(discord.ui.LayoutView):
         role_ids: dict[str, int] | None = None,
         now: datetime.datetime | None = None,
     ):
-        ref_now = ensure_utc(now) if now else utc_now()
+        ref_now = ensure_utc(now) if now is not None else utc_now()
         week_start = (ref_now - datetime.timedelta(days=ref_now.weekday())).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
@@ -167,7 +168,7 @@ class ModernElitesView(discord.ui.LayoutView):
                         runner_id, runner_val = runner
                         r_member = guild.get_member(runner_id)
                         r_name = r_member.display_name if r_member else Messages.LB_UNKNOWN_USER.format(id=runner_id)
-                        diff = int(round(value)) - int(round(runner_val))
+                        diff = round(value) - round(runner_val)
                         diff_text = (
                             Messages.WEEKLY_TIE_TAG if diff <= 0 else f"-{format_metric_value(cat_id, diff)}"
                         )

@@ -26,13 +26,16 @@ class StatsCog(IrisCog):
     )
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     async def top(self, interaction: discord.Interaction, timeframe: str = "alltime"):
+        guild = interaction.guild
+        if guild is None:
+            return
         await interaction.response.defer(ephemeral=True)
         try:
-            log.debug(f"/top invoked by {interaction.user.id} [timeframe={timeframe}] in guild={interaction.guild_id}")
+            log.debug(f"/top invoked by {interaction.user.id} [timeframe={timeframe}] in guild={guild.id}")
             top_10, _ = await self.engine.get_leaderboard(
-                interaction.guild, timeframe=timeframe, live_voice_sessions=self.bot.voice_tracker.active_sessions
+                guild, timeframe=timeframe, live_voice_sessions=self.bot.voice_tracker.active_sessions
             )
-            view = ModernLeaderboardView(top_10, timeframe, interaction.guild)
+            view = ModernLeaderboardView(top_10, timeframe, guild)
             await interaction.followup.send(view=view, ephemeral=True)
         except Exception as e:
             log.error(f"Error in /top command (timeframe={timeframe}, guild={interaction.guild_id}): {e}", exc_info=True)
@@ -59,7 +62,8 @@ class StatsCog(IrisCog):
         daily_activity = bundle["daily_activity"]
 
         now_utc = utc_now()
-        tenure_days = (now_utc - ensure_utc(joined_at)).days if joined_at else 0
+        joined_utc = ensure_utc(joined_at) if joined_at else None
+        tenure_days = (now_utc - joined_utc).days if joined_utc else 0
         efficiency = profile.points / (tenure_days + 1) if tenure_days >= 0 else profile.points
 
         chart_file = None
@@ -98,15 +102,18 @@ class StatsCog(IrisCog):
     @app_commands.command(name="me", description=Messages.CMD_ME_MEMBER_DESC)
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     async def me(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if guild is None:
+            return
         target = interaction.user
         main_id = Config.get_main_id(target.id)
-        main_member = interaction.guild.get_member(main_id) or target
+        main_member = guild.get_member(main_id) or target
         await interaction.response.defer(ephemeral=True)
         try:
-            log.debug(f"/me invoked by {target.id} (main={main_id}) in guild={interaction.guild_id}")
+            log.debug(f"/me invoked by {target.id} (main={main_id}) in guild={guild.id}")
             view, chart_file = await self._prepare_profile(interaction, main_member, main_id)
             if not view:
-                log.debug(f"/me returned no activity data for main={main_id} in guild={interaction.guild_id}")
+                log.debug(f"/me returned no activity data for main={main_id} in guild={guild.id}")
                 await interaction.followup.send(Messages.ERR_NO_DATA, ephemeral=True)
                 return
             if chart_file:
@@ -114,14 +121,18 @@ class StatsCog(IrisCog):
             else:
                 await interaction.followup.send(view=view, ephemeral=True)
         except Exception as e:
-            log.error(f"Error in /me command (user={target.id}, main={main_id}, guild={interaction.guild_id}): {e}", exc_info=True)
+            log.error(f"Error in /me command (user={target.id}, main={main_id}, guild={guild.id}): {e}", exc_info=True)
             await send_interaction_error(interaction, Messages.ERR_STATS_LOAD.format(e=e), context="/me")
 
     @commands.Cog.listener()
     async def on_interaction(self, interaction: discord.Interaction):
         if interaction.type != discord.InteractionType.component:
             return
-        custom_id = (interaction.data or {}).get("custom_id", "")
+        guild = interaction.guild
+        if guild is None:
+            return
+        data = interaction.data
+        custom_id = str(data.get("custom_id", "")) if data else ""
         if not custom_id.startswith("top:"):
             return
 
@@ -131,16 +142,16 @@ class StatsCog(IrisCog):
         try:
             if action in ("weekly", "monthly", "alltime"):
                 top_10, _ = await self.engine.get_leaderboard(
-                    interaction.guild, timeframe=action, live_voice_sessions=self.bot.voice_tracker.active_sessions
+                    guild, timeframe=action, live_voice_sessions=self.bot.voice_tracker.active_sessions
                 )
-                view = ModernLeaderboardView(top_10, action, interaction.guild)
+                view = ModernLeaderboardView(top_10, action, guild)
                 await interaction.response.edit_message(view=view)
                 return
 
             if action == "show_me":
                 await interaction.response.defer(ephemeral=True)
                 main_id = Config.get_main_id(interaction.user.id)
-                main_member = interaction.guild.get_member(main_id) or interaction.user
+                main_member = guild.get_member(main_id) or interaction.user
                 view, chart_file = await self._prepare_profile(interaction, main_member, main_id)
                 if not view:
                     await interaction.followup.send(Messages.ERR_NO_DATA_PERIOD, ephemeral=True)

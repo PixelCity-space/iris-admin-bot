@@ -1,6 +1,6 @@
 """Base repository sharing the DBManager asyncpg connection pool."""
 
-from typing import Callable
+from collections.abc import Callable
 
 
 class BaseRepository:

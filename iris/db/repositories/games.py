@@ -7,10 +7,10 @@ from iris.utils import to_naive_utc, utc_now, utc_today
 
 
 class GamesRepository(BaseRepository):
-    async def start_game_session(self, user_id: int, guild_id: int, game_name: str, started_at) -> None:
+    async def start_game_session(self, user_id: int, guild_id: int, game_name: str, started_at: datetime.datetime) -> None:
         await self.start_game_sessions_batch([(user_id, guild_id, game_name, started_at)])
 
-    async def start_game_sessions_batch(self, records: list[tuple[int, int, str, object]]) -> None:
+    async def start_game_sessions_batch(self, records: list[tuple[int, int, str, datetime.datetime]]) -> None:
         if not records:
             return
         normalized = [(uid, gid, gname, to_naive_utc(started_at)) for (uid, gid, gname, started_at) in records]
@@ -111,7 +111,7 @@ class GamesRepository(BaseRepository):
         tf = timeframe.lower()
         if tf not in ("monthly", "alltime"):
             raise ValueError(f"Unsupported game stats timeframe: {timeframe!r}")
-        limit_clause = f" LIMIT {int(limit)}" if limit is not None and limit > 0 else ""
+        limit_clause = f" LIMIT {limit}" if limit is not None and limit > 0 else ""
         async with self.pool.acquire() as conn:
             if tf == "monthly":
                 cutoff = utc_today() - datetime.timedelta(days=30)

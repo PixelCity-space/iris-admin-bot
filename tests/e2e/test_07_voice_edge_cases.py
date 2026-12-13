@@ -17,7 +17,7 @@ async def test_scenario_48_voice_channel_switch_preserves_prior_overlap(e2e_env,
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -45,7 +45,7 @@ async def test_scenario_49_bot_or_linked_alt_alone_in_voice_is_not_qualified_hum
     alice = guild.add_member(111, "alice")
     other_bot = guild.add_member(888, "music_bot", bot=True)
 
-    t0 = datetime.datetime(2026, 12, 13, 11, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 11, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -70,7 +70,7 @@ async def test_scenario_50_stream_captures_playing_game_name_detail(e2e_env, mon
     bob = guild.add_member(222, "bob")
     alice.activities = [_playing("World of Warcraft")]
 
-    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -92,8 +92,8 @@ async def test_scenario_51_midnight_utc_boundary_voice_session_persists_cleanly(
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t_join = datetime.datetime(2026, 12, 13, 23, 55, tzinfo=datetime.timezone.utc)
-    t_leave = datetime.datetime(2026, 12, 14, 0, 10, tzinfo=datetime.timezone.utc)
+    t_join = datetime.datetime(2026, 12, 13, 23, 55, tzinfo=datetime.UTC)
+    t_leave = datetime.datetime(2026, 12, 14, 0, 10, tzinfo=datetime.UTC)
     now_ref = {"t": t_join}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -117,7 +117,7 @@ async def test_scenario_52_moderator_server_mute_and_deafen_adjust_tiers(e2e_env
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 14, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 14, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -148,7 +148,7 @@ async def test_scenario_53_repeat_same_day_voice_overlap_accumulates_sum(e2e_env
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 

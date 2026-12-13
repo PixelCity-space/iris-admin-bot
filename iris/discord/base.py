@@ -1,10 +1,17 @@
 """Shared base class for Iris cogs."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import discord
 from discord.ext import commands
 
-from iris.config import log
+from iris.config import Config, log
 from iris.utils import format_desc
+
+if TYPE_CHECKING:
+    from iris.bot import IrisBot
 
 
 async def send_interaction_error(interaction: discord.Interaction, message: str, *, context: str) -> None:
@@ -21,21 +28,28 @@ async def send_interaction_error(interaction: discord.Interaction, message: str,
 class IrisCog(commands.Cog):
     """Base Cog providing shared slash command description formatting."""
 
-    def __init__(self, bot: commands.Bot):
-        self.bot = bot
+    def __init__(self, bot: IrisBot):
+        self.bot: IrisBot = bot
+        self._raw_descs: dict[str, str] = {}
         self._init_descriptions()
 
     def _init_descriptions(self) -> None:
-        bname = self.bot.user.name if self.bot.user else "Iris"
         for cmd in self.get_app_commands():
-            if not hasattr(cmd, "_raw_desc"):
-                cmd._raw_desc = cmd.description
-            cmd.description = format_desc(cmd._raw_desc, bot_name=bname)
+            self._raw_descs.setdefault(cmd.name, cmd.description)
+        self.refresh_descriptions()
 
     def refresh_descriptions(self, guild: discord.Guild | None = None) -> None:
         """Re-format all slash command descriptions using actual names from the guild."""
         bname = self.bot.user.name if self.bot.user else "Iris"
         for cmd in self.get_app_commands():
-            if hasattr(cmd, "_raw_desc"):
-                cmd.description = format_desc(cmd._raw_desc, guild, bot_name=bname)
+            raw_desc = self._raw_descs.get(cmd.name)
+            if raw_desc is not None:
+                cmd.description = format_desc(
+                    raw_desc,
+                    guild,
+                    bot_name=bname,
+                    admin_channel_id=Config.ADMIN_CHANNEL_ID,
+                    prefix=Config.PREFIX,
+                    suffix=Config.SUFFIX,
+                )
 

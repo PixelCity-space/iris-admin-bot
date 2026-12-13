@@ -12,7 +12,7 @@ async def test_scenario_06_solo_voice_transitions_to_qualified_when_peer_joins(e
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.UTC)
     t1 = t0 + datetime.timedelta(minutes=5)
     t2 = t0 + datetime.timedelta(minutes=11)
 
@@ -46,7 +46,7 @@ async def test_scenario_07_main_and_alt_share_best_tier_session(e2e_env, monkeyp
     charlie = guild.add_member(300, "charlie")
     monkeypatch.setattr(Config, "USER_MAPPING", {alt_bob.id: main_bob.id})
 
-    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
     t1 = t0 + datetime.timedelta(minutes=8)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
@@ -77,7 +77,7 @@ async def test_scenario_08_moving_to_afk_stops_accumulation(e2e_env, monkeypatch
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 14, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 14, 0, tzinfo=datetime.UTC)
     t1 = t0 + datetime.timedelta(minutes=12)
     t2 = t1 + datetime.timedelta(minutes=30)
     now_ref = {"t": t0}
@@ -104,7 +104,7 @@ async def test_scenario_09_mid_session_toggles_split_weighted_slices(e2e_env, mo
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 15, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 15, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -142,7 +142,7 @@ async def test_scenario_10_staggered_peers_record_bidirectional_overlaps(e2e_env
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -172,7 +172,7 @@ async def test_scenario_11_qualified_voice_awards_basic_member_and_skips_repeat_
     alt_alice = guild.add_member(333, "alt_alice", roles=[guild.default_role, refs["r_exempt"]])
     monkeypatch.setattr(Config, "USER_MAPPING", {alt_alice.id: alice.id})
 
-    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -205,7 +205,7 @@ async def test_scenario_12_startup_recovery_reconciles_ongoing_and_stale_voice_s
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    pre_boot = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=20)
+    pre_boot = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=20)
     await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, pre_boot, 2.0, False, "Voice")
     await db.voice.start_voice_session(bob.id, guild.id, refs["voice1"].id, pre_boot, 2.0, False, "Voice")
 

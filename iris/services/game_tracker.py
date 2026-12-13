@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 
 import discord
 
@@ -12,7 +13,7 @@ class GameTracker:
     def __init__(self, db, bot):
         self.db = db
         self.bot = bot
-        self.active_sessions: dict[tuple[int, int], object] = {}
+        self.active_sessions: dict[tuple[int, int, str], datetime.datetime] = {}
         self.active_players: dict[tuple[int, int, str], set[int]] = {}
         self._missing_role_warned: set[tuple[int, str]] = set()
         self._default_games_src: dict[str, str] | None = None
@@ -89,11 +90,10 @@ class GameTracker:
         self._missing_role_warned.discard((member.guild.id, game))
 
         for target in members:
-            if role not in target.roles:
-                if await safe_edit_member_roles(target, add=(role,), role_label="game role"):
-                    log.info(f"Assigned {game} to {target.name}")
-                    if log_immediately:
-                        await self.db.history.log_role(main_id, member.guild.id, game, action="ADDED")
+            if role not in target.roles and await safe_edit_member_roles(target, add=(role,), role_label="game role"):
+                log.info(f"Assigned {game} to {target.name}")
+                if log_immediately:
+                    await self.db.history.log_role(main_id, member.guild.id, game, action="ADDED")
         return True
 
     async def _stop_session(self, main_id: int, guild_id: int, game_name: str, is_spotify: bool = False) -> None:
@@ -157,7 +157,7 @@ class GameTracker:
             if minute_records:
                 await self.db.games.add_game_minutes_batch(minute_records)
 
-        sessions_to_start: list[tuple[int, int, str, object]] = []
+        sessions_to_start: list[tuple[int, int, str, datetime.datetime]] = []
         role_assignments: list[tuple[discord.Member, int, str]] = []
         for m, main_id, current_games in member_games.values():
             for game in current_games:
@@ -243,50 +243,53 @@ class GameTracker:
 
         for game in (before_games - after_games):
             key = (main_id, after.guild.id, game)
-            players = self.active_players.get(key)
-            if players is not None:
-                players.discard(after.id)
-                if not players:
+            existing_players = self.active_players.get(key)
+            if existing_players is not None:
+                existing_players.discard(after.id)
+                if not existing_players:
                     self.active_players.pop(key, None)
                     await self._stop_session(main_id, after.guild.id, game, is_spotify=False)
 
     async def cleanup_inactive_roles(self, bot) -> None:
         for guild in bot.guilds:
-            inactive = await self.db.games.get_inactive_games(guild.id, days=Config.INACTIVE_GAME_DAYS)
-            if not inactive:
-                continue
+            await self._cleanup_guild_inactive_roles(guild)
 
-            roles_by_name = {r.name: r for r in guild.roles}
-            sem = asyncio.Semaphore(5)
-            removals_to_db: list[tuple[int, int, str]] = []
-            role_logs: list[tuple[int, int, str, str]] = []
+    async def _cleanup_guild_inactive_roles(self, guild: discord.Guild) -> None:
+        inactive = await self.db.games.get_inactive_games(guild.id, days=Config.INACTIVE_GAME_DAYS)
+        if not inactive:
+            return
 
-            async def _remove_one(uid: int, role_name: str) -> None:
-                member = guild.get_member(uid)
-                if not member:
-                    return
-                role = roles_by_name.get(role_name)
-                if not role:
-                    warn_key = (guild.id, role_name)
-                    if warn_key not in self._missing_role_warned:
-                        self._missing_role_warned.add(warn_key)
-                        log.warning(
-                            f"Missing Discord role '{role_name}' in {guild.name} ({guild.id}) during inactive cleanup."
+        roles_by_name = {r.name: r for r in guild.roles}
+        sem = asyncio.Semaphore(5)
+        removals_to_db: list[tuple[int, int, str]] = []
+        role_logs: list[tuple[int, int, str, str]] = []
+
+        async def _remove_one(uid: int, role_name: str) -> None:
+            member = guild.get_member(uid)
+            if not member:
+                return
+            role = roles_by_name.get(role_name)
+            if not role:
+                warn_key = (guild.id, role_name)
+                if warn_key not in self._missing_role_warned:
+                    self._missing_role_warned.add(warn_key)
+                    log.warning(
+                        f"Missing Discord role '{role_name}' in {guild.name} ({guild.id}) during inactive cleanup."
+                    )
+                return
+            if role in member.roles:
+                async with sem:
+                    if await safe_edit_member_roles(member, remove=(role,), role_label="inactive game role"):
+                        log.info(
+                            f"Removed inactive role {role_name} from {member.name} "
+                            f"({Config.INACTIVE_GAME_DAYS} days inactivity)"
                         )
-                    return
-                if role in member.roles:
-                    async with sem:
-                        if await safe_edit_member_roles(member, remove=(role,), role_label="inactive game role"):
-                            log.info(
-                                f"Removed inactive role {role_name} from {member.name} "
-                                f"({Config.INACTIVE_GAME_DAYS} days inactivity)"
-                            )
-                            removals_to_db.append((uid, guild.id, role_name))
-                            role_logs.append((uid, guild.id, role_name, "REMOVED"))
+                        removals_to_db.append((uid, guild.id, role_name))
+                        role_logs.append((uid, guild.id, role_name, "REMOVED"))
 
-            await asyncio.gather(*(_remove_one(uid, role_name) for uid, role_name in inactive))
-            if removals_to_db:
-                await asyncio.gather(
-                    self.db.games.remove_game_activities_batch(removals_to_db),
-                    self.db.history.log_roles_batch(role_logs),
-                )
+        await asyncio.gather(*(_remove_one(uid, role_name) for uid, role_name in inactive))
+        if removals_to_db:
+            await asyncio.gather(
+                self.db.games.remove_game_activities_batch(removals_to_db),
+                self.db.history.log_roles_batch(role_logs),
+            )

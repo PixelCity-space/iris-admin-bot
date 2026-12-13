@@ -58,7 +58,10 @@ class DBManager:
                     max_size=16,
                     command_timeout=30,
                 )
-                async with self._get_pool().acquire() as conn:
+                pool = self._get_pool()
+                if pool is None:
+                    raise RuntimeError("Database connection pool failed to initialize")
+                async with pool.acquire() as conn:
                     await ensure_schema(conn)
                 log.info("Database connection pool initialized and schema verified.")
             except Exception as e:

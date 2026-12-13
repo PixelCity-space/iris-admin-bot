@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -38,6 +39,67 @@ class Config:
     TOKEN = os.getenv("DISCORD_TOKEN")
     DATABASE_URL = os.getenv("DATABASE_URL")
 
+    STAGE_1_ROLE_ID: int
+    STAGE_2_ROLE_ID: int
+    BASIC_MEMBER_ROLE_ID: int
+    BASIC_MEMBER_EXCLUDED_ROLES: frozenset[int]
+    ELITE_EXCLUDE_ROLE_ID: int
+    ROLE_SYNC: dict[str, Any]
+
+    GUILD_ID: int
+    ADMIN_CHANNEL_ID: int
+    AFK_CHANNEL_ID: int
+    EXCLUDED_CHANNELS: frozenset[int]
+
+    PREFIX: str
+    SUFFIX: str
+    LEADERBOARD_LIMIT: int
+    REPORT_LOG_LIMIT: int
+    DEFAULT_GAMES: dict[str, str]
+    LANGUAGE: str
+    GAME_ROLE_PREFIX: str
+    PRESENCE_ROTATION_MINUTES: int
+    PRESENCE_ROTATION: list[str]
+    COLOR_PRIMARY: int
+    COLOR_SUCCESS: int
+    COLOR_WARNING: int
+    COLOR_DANGER: int
+    COLOR_ACCENT: int
+    DEFAULT_STREAM_NAME: str
+
+    MEDIA_PATTERNS: list[str]
+    USER_MAPPING: dict[int, int]
+    MAIN_TO_ALTS: dict[int, tuple[int, ...]]
+    _main_to_alts_src: dict[int, int]
+
+    STAGE_1_DAYS: int
+    STAGE_2_GRACE_DAYS: int
+    INACTIVE_GAME_DAYS: int
+    SOCIAL_STATS_DAYS: int
+    CHECK_INTERVAL_HOURS: float
+    ELITE_WIN_THRESHOLD: int
+    VARIETY_MIN_MINUTES: float
+    BASIC_MEMBER_THRESHOLD_MINS: float
+
+    POINTS_MESSAGE_BASE: float
+    POINTS_MESSAGE_SCALE: float
+    POINTS_MESSAGE_MAX: float
+    MESSAGE_DUPLICATE_WINDOW_SECONDS: int
+    POINTS_REACTION: float
+    REACTION_COOLDOWN_SECONDS: int
+    POINTS_VOICE: float
+    POINTS_STREAM_BONUS: float
+    POINTS_VIDEO_BONUS: float
+    POINTS_MEDIA_BONUS: float
+
+    ELITE_ROLES: dict[str, Any]
+    WELCOME: dict[str, Any]
+    LEAVE: dict[str, Any]
+    BOOST: dict[str, Any]
+    REACTION_ROLES: list[dict[str, Any]]
+    LOGGING: dict[str, Any]
+    EMOJIS: dict[str, Any]
+
     @classmethod
     def _config_path(cls, filename: str) -> str:
         return os.path.join(cls.CONFIG_DIR, filename)
@@ -46,7 +108,7 @@ class Config:
     def _read_json(cls, filename: str):
         path = cls._config_path(filename)
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 return json.load(f)
         except FileNotFoundError:
             stem = filename[:-5] if filename.endswith(".json") else filename
@@ -201,10 +263,10 @@ class Config:
         for alt_id, main_id in cls.USER_MAPPING.items():
             if alt_id != main_id:
                 grouped.setdefault(main_id, []).append(alt_id)
-        cls.MAIN_TO_ALTS: dict[int, tuple[int, ...]] = {
+        cls.MAIN_TO_ALTS = {
             mid: tuple(alts) for mid, alts in grouped.items()
         }
-        cls._main_to_alts_src: dict[int, int] = dict(cls.USER_MAPPING)
+        cls._main_to_alts_src = dict(cls.USER_MAPPING)
 
     @classmethod
     def get_main_id(cls, user_id: int) -> int:

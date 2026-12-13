@@ -1,10 +1,10 @@
 """Structured JSON server snapshot builder for owner exports."""
 
 import asyncio
-from collections import Counter
 import datetime
 import json
 import math
+from collections import Counter
 from typing import Any
 
 import discord
@@ -37,7 +37,7 @@ def _iso_or_none(ts: datetime.datetime | datetime.date | None) -> str | None:
     return ts.isoformat()
 
 
-def _resolve_member_name(guild: discord.Guild, user_id: int) -> str | None:
+def _resolve_member_name(guild: "discord.Guild | _GuildExportSnapshot", user_id: int) -> str | None:
     member = guild.get_member(user_id)
     return member.display_name if member else None
 
@@ -72,15 +72,16 @@ def _is_custom_role(target: Any, default_role: Any) -> bool:
     return target != default_role and hasattr(target, "is_default") and not target.is_default()
 
 
-def build_server_section(guild: discord.Guild) -> tuple[dict[str, Any], dict[str, int]]:
+def build_server_section(guild: discord.Guild | _GuildExportSnapshot) -> tuple[dict[str, Any], dict[str, int]]:
     """Build structured role and channel metadata for the guild."""
     role_explicit_channels: dict[int, list[str]] = {}
     for ch in guild.channels:
         is_voice = getattr(ch, "type", None) in (discord.ChannelType.voice, discord.ChannelType.stage_voice)
         for target, ow in ch.overwrites.items():
-            if _is_custom_role(target, guild.default_role):
-                if ow.view_channel is True or (ow.connect is True and is_voice):
-                    role_explicit_channels.setdefault(target.id, []).append(f"#{ch.name}")
+            if _is_custom_role(target, guild.default_role) and (
+                ow.view_channel is True or (ow.connect is True and is_voice)
+            ):
+                role_explicit_channels.setdefault(target.id, []).append(f"#{ch.name}")
 
     role_member_counts: Counter[int] = Counter()
     for member in guild.members:
@@ -101,7 +102,7 @@ def build_server_section(guild: discord.Guild) -> tuple[dict[str, Any], dict[str
             "position": role.position,
             "color": f"#{role.color.value:06x}",
             "member_count": role_member_counts.get(role.id, 0),
-            "is_admin": bool(role.permissions.administrator),
+            "is_admin": role.permissions.administrator,
             "elevated_permissions": elevated,
             "explicit_channel_access": role_explicit_channels.get(role.id, []),
         })
@@ -123,7 +124,7 @@ def build_server_section(guild: discord.Guild) -> tuple[dict[str, Any], dict[str
             []
             if is_public
             else [
-                {"id": target.id, "name": target.name}
+                {"id": target.id, "name": getattr(target, "name", str(target.id))}
                 for target, ow in ch.overwrites.items()
                 if _is_custom_role(target, guild.default_role) and ow.view_channel is True
             ]
@@ -144,7 +145,7 @@ def build_server_section(guild: discord.Guild) -> tuple[dict[str, Any], dict[str
 
 
 def build_members_section(
-    guild: discord.Guild,
+    guild: discord.Guild | _GuildExportSnapshot,
     guild_data: dict[int, dict[str, Any]],
     active_sessions: dict[tuple[int, int], Any] | None = None,
     now: datetime.datetime | None = None,
@@ -184,10 +185,10 @@ def build_members_section(
         last_active = data.get("last_active")
         returned_at = data.get("returned_at")
 
-        if stage == "stage_2" and returned_at:
+        if stage == "stage_2" and isinstance(returned_at, datetime.datetime):
             diff = (now - ensure_utc(returned_at)).total_seconds()
             days_s2_grace = max(0, math.ceil((Config.STAGE_2_GRACE_DAYS * 86400 - diff) / 86400))
-        elif stage == "normal" and last_active:
+        elif stage == "normal" and isinstance(last_active, datetime.datetime):
             diff = (now - ensure_utc(last_active)).total_seconds()
             days_until_s1 = max(0, math.ceil((Config.STAGE_1_DAYS * 86400 - diff) / 86400))
 
@@ -223,7 +224,7 @@ def build_members_section(
 
 
 def build_games_section(
-    guild: discord.Guild,
+    guild: discord.Guild | _GuildExportSnapshot,
     tracked_games: dict[str, str],
     monthly_stats: list[Any],
     alltime_stats: list[Any],
@@ -283,7 +284,7 @@ def build_games_section(
 
 
 def build_logs_section(
-    guild: discord.Guild,
+    guild: discord.Guild | _GuildExportSnapshot,
     streams: list[Any],
     membership: list[Any],
     game_roles: list[Any],
@@ -354,7 +355,7 @@ class ServerExporter:
         if section not in EXPORT_SECTIONS:
             raise ValueError(f"Unsupported export section: {section!r} (expected one of {EXPORT_SECTIONS})")
         now = utc_now()
-        include = set(EXPORT_SECTIONS[1:]) if section == "all" else {section}
+        include: set[str] = set(EXPORT_SECTIONS[1:]) if section == "all" else {section}
 
         meta: dict[str, Any] = {
             "schema_version": 1,
@@ -411,7 +412,7 @@ class ServerExporter:
 
     @staticmethod
     def _assemble_payload(
-        guild: discord.Guild,
+        guild: discord.Guild | _GuildExportSnapshot,
         payload: dict[str, Any],
         include: set[str],
         results: dict[str, Any],

@@ -141,7 +141,7 @@ class ElitesRepository(BaseRepository):
         """Persist {category_key: role_id} mappings for bot-managed elite roles."""
         if not states:
             return
-        records = [(guild_id, key, int(rid)) for key, rid in states.items()]
+        records = [(guild_id, key, rid) for key, rid in states.items()]
         async with self.pool.acquire() as conn:
             await conn.executemany(
                 """

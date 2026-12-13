@@ -16,6 +16,7 @@ from tests.e2e.fakes import FakeInteraction, FakeMessage, move_member_voice
 
 def _extract_texts_and_buttons(view: discord.ui.LayoutView) -> tuple[list[str], dict[str, discord.ui.Button]]:
     container = view.children[0]
+    assert isinstance(container, discord.ui.Container)
     texts: list[str] = []
     buttons: dict[str, discord.ui.Button] = {}
     for item in container.children:
@@ -24,8 +25,6 @@ def _extract_texts_and_buttons(view: discord.ui.LayoutView) -> tuple[list[str], 
         elif isinstance(item, discord.ui.Section):
             for child in item.children:
                 if isinstance(child, discord.ui.TextDisplay):
-                    texts.append(child.content)
-                elif hasattr(child, "content"):
                     texts.append(child.content)
         elif isinstance(item, discord.ui.ActionRow):
             for b in item.children:
@@ -38,7 +37,7 @@ async def test_scenario_115_stage_1_member_returning_via_reaction_transitions_an
     bot, guild, db, refs = e2e_env
     charlie = guild.add_member(112, "charlie", roles=[guild.default_role, refs["r_s1"]])
 
-    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.activity.utc_now", lambda: now_ref["t"])
     monkeypatch.setattr("iris.services.inactivity.utc_now", lambda: now_ref["t"])
@@ -75,7 +74,7 @@ async def test_scenario_115_stage_1_member_returning_via_reaction_transitions_an
 async def test_scenario_116_stage_2_expired_grace_cleared_by_sweep_without_stage_1(e2e_env, monkeypatch):
     bot, guild, db, refs = e2e_env
     charlie = guild.add_member(112, "charlie", roles=[guild.default_role, refs["r_s2"]])
-    now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.services.inactivity.utc_now", lambda: now)
 
     eight_days_ago = (now - datetime.timedelta(days=8)).replace(tzinfo=None)
@@ -115,7 +114,7 @@ async def test_scenario_117_departed_main_with_active_alt_promotes_alt_and_rende
 async def test_scenario_118_deleted_stage_roles_do_not_crash_inactivity_sweep(e2e_env, monkeypatch):
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    old_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=20)).replace(tzinfo=None)
+    old_ts = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=20)).replace(tzinfo=None)
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_activity (user_id, guild_id, last_active, points_total) VALUES ($1, $2, $3, 10)",
@@ -155,7 +154,7 @@ async def test_scenario_120_top_live_voice_distinguishes_scored_peer_from_zero_p
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=10.0)
     await db.activity.record_message_activity(bob.id, guild.id, refs["general"].id, points=10.0)
 
-    t0 = datetime.datetime(2026, 12, 13, 15, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 15, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
     monkeypatch.setattr("iris.services.stats.utc_now", lambda: now_ref["t"])
@@ -182,7 +181,7 @@ async def test_scenario_121_me_with_daily_stats_and_live_voice_generates_chart_p
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    today = datetime.datetime.now(datetime.timezone.utc).date()
+    today = datetime.datetime.now(datetime.UTC).date()
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_activity (user_id, guild_id, points_total, message_count) VALUES ($1, $2, 120, 10)",
@@ -271,7 +270,7 @@ async def test_scenario_124_elite_eligibility_skips_departed_and_excluded_for_th
                 uid, guild.id, last_week, mins,
             )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     cog = ElitesCog(bot)
     await cog.service.run_weekly_elites(guild, now=monday)
 
@@ -310,7 +309,7 @@ async def test_scenario_125_mixed_category_5th_win_auto_creates_and_assigns_goat
             alice.id, guild.id, datetime.date(2026, 12, 10),
         )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     cog = ElitesCog(bot)
     await cog.service.run_weekly_elites(guild, now=monday)
 
@@ -363,7 +362,7 @@ async def test_scenario_126_losing_variety_while_retaining_godgamer_strips_only_
                 bob.id, guild.id, g, day,
             )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     cog = ElitesCog(bot)
     await cog.service.run_weekly_elites(guild, now=monday)
 

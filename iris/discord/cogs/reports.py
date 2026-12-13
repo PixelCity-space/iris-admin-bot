@@ -1,6 +1,6 @@
-from collections import OrderedDict
 import io
 import time
+from collections import OrderedDict
 
 import discord
 from discord import app_commands
@@ -122,15 +122,18 @@ class ReportsCog(IrisCog):
         section: str = "all",
         days: app_commands.Range[int, 1, 365] = 30,
     ):
+        guild = interaction.guild
+        if guild is None:
+            return
         await interaction.response.defer(ephemeral=True)
         try:
-            log.info(f"/export invoked by {interaction.user} ({interaction.user.id}) [section={section}, days={days}] in {interaction.guild.name}")
-            payload, json_text = await self.exporter.build_export_with_json(interaction.guild, section=section, days=days)
+            log.info(f"/export invoked by {interaction.user} ({interaction.user.id}) [section={section}, days={days}] in {guild.name}")
+            payload, json_text = await self.exporter.build_export_with_json(guild, section=section, days=days)
             now = utc_now()
-            filename = f"iris_export_{section}_{interaction.guild_id}_{now.strftime('%Y%m%d_%H%M%S')}.json"
+            filename = f"iris_export_{section}_{guild.id}_{now.strftime('%Y%m%d_%H%M%S')}.json"
             file = text_to_discord_file(json_text, filename)
             embed = self._build_export_summary_embed(
-                interaction.guild,
+                guild,
                 section,
                 days,
                 payload["meta"]["summary"],
@@ -161,21 +164,25 @@ class ReportsCog(IrisCog):
     )
     @app_commands.checks.cooldown(1, 15.0, key=lambda i: (i.guild_id, i.user.id))
     async def server_analysis(self, interaction: discord.Interaction, type: str, timeframe: str):
+        guild = interaction.guild
+        if guild is None:
+            return
+        guild_id = guild.id
         await interaction.response.defer(ephemeral=True)
         try:
             days = int(timeframe) if timeframe != "alltime" else None
             tf_name = timeframe if timeframe == "alltime" else f"{timeframe}d"
 
-            cached = self._get_cached_analysis(interaction.guild_id, type, days)
+            cached = self._get_cached_analysis(guild_id, type, days)
             if cached is not None:
-                log.debug(f"/server-analysis cache HIT: guild={interaction.guild_id}, type={type}, days={days}")
+                log.debug(f"/server-analysis cache HIT: guild={guild_id}, type={type}, days={days}")
                 png_bytes, fname = cached
                 await interaction.followup.send(file=discord.File(fp=io.BytesIO(png_bytes), filename=fname))
                 return
-            log.debug(f"/server-analysis cache MISS: guild={interaction.guild_id}, type={type}, days={days}")
+            log.debug(f"/server-analysis cache MISS: guild={guild_id}, type={type}, days={days}")
 
             if type == "peak":
-                data = await self.db.analytics.get_peak_activity_raw(interaction.guild_id, days)
+                data = await self.db.analytics.get_peak_activity_raw(guild_id, days)
                 if not data:
                     await interaction.followup.send(Messages.LB_EMPTY)
                     return
@@ -190,16 +197,19 @@ class ReportsCog(IrisCog):
                     day_names,
                     cbar_label=Messages.VIS_EVENTS,
                 )
-                self._store_cached_analysis(interaction.guild_id, type, days, buf.getvalue(), "peak_heatmap.png")
+                if buf is None:
+                    await interaction.followup.send(Messages.LB_EMPTY)
+                    return
+                self._store_cached_analysis(guild_id, type, days, buf.getvalue(), "peak_heatmap.png")
                 await interaction.followup.send(file=discord.File(fp=buf, filename="peak_heatmap.png"))
                 return
 
             def _chan_name(cid: int, prefix: str = "") -> str:
-                ch = interaction.guild.get_channel(cid)
+                ch = guild.get_channel(cid)
                 return f"{prefix}{ch.name}" if ch else (f"#{cid}" if prefix else Messages.UNKNOWN_CHANNEL.format(id=cid))
 
             def _member_name(uid: int) -> str:
-                m = interaction.guild.get_member(uid)
+                m = guild.get_member(uid)
                 return m.display_name if m else Messages.LB_UNKNOWN_USER.format(id=uid)
 
             bar_specs = {
@@ -233,12 +243,12 @@ class ReportsCog(IrisCog):
             }
             spec = bar_specs.get(type)
             if not spec:
-                log.warning(f"Unknown server-analysis type '{type}' requested in guild {interaction.guild_id}.")
+                log.warning(f"Unknown server-analysis type '{type}' requested in guild {guild_id}.")
                 await interaction.followup.send(get_feedback("ERR_GENERIC", e=f"Unknown analysis type: {type}"), ephemeral=True)
                 return
 
             fetcher, mapper, title, x_lbl, y_lbl, fname, suffix = spec
-            raw_data = await fetcher(interaction.guild_id, days)
+            raw_data = await fetcher(guild_id, days)
             if not raw_data:
                 await interaction.followup.send(Messages.LB_EMPTY)
                 return
@@ -250,7 +260,10 @@ class ReportsCog(IrisCog):
                 y_lbl,
                 min_suffix=suffix,
             )
-            self._store_cached_analysis(interaction.guild_id, type, days, buf.getvalue(), fname)
+            if buf is None:
+                await interaction.followup.send(Messages.LB_EMPTY)
+                return
+            self._store_cached_analysis(guild_id, type, days, buf.getvalue(), fname)
             await interaction.followup.send(file=discord.File(fp=buf, filename=fname))
         except Exception as e:
             log.error(

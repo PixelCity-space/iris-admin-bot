@@ -1,3 +1,4 @@
+import inspect
 import os
 import sys
 import traceback
@@ -116,9 +117,12 @@ class IrisBot(commands.Bot):
             log.error(f"Error flushing pending activity on shutdown: {type(e).__name__}: {e}", exc_info=True)
 
         archive_cog = self.get_cog("ArchiveCog")
-        if archive_cog is not None and hasattr(archive_cog, "flush_pending_messages"):
+        flush_fn = getattr(archive_cog, "flush_pending_messages", None)
+        if callable(flush_fn):
             try:
-                await archive_cog.flush_pending_messages()
+                res = flush_fn()
+                if inspect.isawaitable(res):
+                    await res
             except Exception as e:
                 log.error(f"Error flushing archived messages on shutdown: {type(e).__name__}: {e}", exc_info=True)
 
@@ -151,6 +155,10 @@ def main(*, check_only: bool = False) -> None:
         if check_only:
             log.info("Configuration validation passed.")
             return
+
+        if not Config.TOKEN:
+            log.error("Config Error: DISCORD_TOKEN is not set.")
+            sys.exit(1)
 
         log.info(Messages.LOG_CONNECTING)
         bot = IrisBot()

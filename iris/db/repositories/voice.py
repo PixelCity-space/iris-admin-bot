@@ -91,7 +91,6 @@ class VoiceRepository(BaseRepository):
         """End active voice session and persist minutes, session log, and overlaps on one connection."""
         today = utc_today()
         now_naive = to_naive_utc(now)
-        stream_bool = bool(is_streaming)
 
         async with self.pool.acquire() as conn:
             sess_row = await conn.fetchrow(
@@ -103,6 +102,8 @@ class VoiceRepository(BaseRepository):
                 return None
 
             start = ensure_utc(sess_row["joined_at"])
+            if start is None:
+                return 0.0
             mins = (now - start).total_seconds() / 60
             if mins <= 0:
                 return 0.0
@@ -111,7 +112,7 @@ class VoiceRepository(BaseRepository):
                 raise ValueError(f"Voice session multiplier must not be None (user_id={user_id}, guild_id={guild_id})")
             rate = float(multiplier)
             points = mins * rate
-            stream_inc = mins if stream_bool else 0.0
+            stream_inc = mins if is_streaming else 0.0
             qualified_inc = mins if is_qualified else 0.0
 
             await conn.execute("""
@@ -146,7 +147,7 @@ class VoiceRepository(BaseRepository):
                         user_id, guild_id, channel_id, start_time, end_time, duration_minutes, stream_detail, is_streaming
                     )
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                """, user_id, guild_id, channel_id, start_naive, now_naive, mins, stream_name, stream_bool)
+                """, user_id, guild_id, channel_id, start_naive, now_naive, mins, stream_name, is_streaming)
 
                 if overlap_fn is not None:
                     partner_overlaps = overlap_fn(start)

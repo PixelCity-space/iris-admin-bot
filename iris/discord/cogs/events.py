@@ -1,6 +1,7 @@
 """Thin Discord event listener cog routing activity, voice, presence, and scheduled maintenance."""
 
 import asyncio
+import datetime
 
 import discord
 from discord.ext import commands, tasks
@@ -20,7 +21,7 @@ class EventsCog(commands.Cog):
         self.inactivity = bot.inactivity
         self._ensured_guild_members: dict[int, set[int]] = {}
 
-    def cog_load(self):
+    async def cog_load(self) -> None:
         self.activity_tracker.buffering_enabled = True
         if not self.flush_activity_loop.is_running():
             self.flush_activity_loop.start()
@@ -29,7 +30,7 @@ class EventsCog(commands.Cog):
         if not self.cleanup_inactive_roles_task.is_running():
             self.cleanup_inactive_roles_task.start()
 
-    def cog_unload(self):
+    async def cog_unload(self) -> None:
         self.activity_tracker.buffering_enabled = False
         self.flush_activity_loop.cancel()
         self.check_inactivity_task.cancel()
@@ -54,10 +55,11 @@ class EventsCog(commands.Cog):
             log.error(f"Error syncing managed roles for {guild.name} ({guild.id}): {e}", exc_info=True)
 
         human_members = [m for m in guild.members if not m.bot]
-        records_by_main: dict[int, object] = {}
+        records_by_main: dict[int, datetime.datetime | None] = {}
         for m in human_members:
             mid = Config.get_main_id(m.id)
-            if mid not in records_by_main or (m.joined_at and (records_by_main[mid] is None or m.joined_at < records_by_main[mid])):
+            prev = records_by_main.get(mid)
+            if mid not in records_by_main or (m.joined_at is not None and (prev is None or m.joined_at < prev)):
                 records_by_main[mid] = m.joined_at
 
         known = self._ensured_guild_members.setdefault(guild.id, set())

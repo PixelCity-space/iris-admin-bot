@@ -81,7 +81,8 @@ class LoggingCog(commands.Cog):
                 embed.set_author(name=f"@{user_obj.name}", icon_url=user_obj.display_avatar.url)
             else:
                 embed.set_author(name=f"@{username}")
-            self.add_footer_info(embed, uid)
+            if uid is not None:
+                self.add_footer_info(embed, int(uid))
         elif fallback_message_id is not None:
             embed.set_footer(text=Messages.LOG_FOOTER_MSG_ID.format(id=fallback_message_id))
         return embed
@@ -95,7 +96,7 @@ class LoggingCog(commands.Cog):
         action_type,
         target_ids: set[int] | None = None,
         max_age_seconds: int = 15,
-    ) -> dict[int, object]:
+    ) -> dict[int, discord.abc.User | None]:
         if not guild.me or not guild.me.guild_permissions.view_audit_log:
             if guild.id not in self._warned_missing_audit_perm:
                 self._warned_missing_audit_perm.add(guild.id)
@@ -106,13 +107,14 @@ class LoggingCog(commands.Cog):
             return {}
         limit = max(5, len(target_ids) + 5) if target_ids is not None else 5
         now = utc_now()
-        found: dict[int, object] = {}
+        found: dict[int, discord.abc.User | None] = {}
         try:
             async for entry in guild.audit_logs(action=action_type, limit=limit):
-                if entry.created_at and (now - ensure_utc(entry.created_at)).total_seconds() > max_age_seconds:
+                created_at = ensure_utc(entry.created_at) if entry.created_at else None
+                if created_at and (now - created_at).total_seconds() > max_age_seconds:
                     break
                 if entry.target:
-                    tid = entry.target.id
+                    tid = int(entry.target.id)
                     if (target_ids is None or tid in target_ids) and tid not in found:
                         found[tid] = entry.user
                         if target_ids is not None and len(found) == len(target_ids):
@@ -548,10 +550,13 @@ class LoggingCog(commands.Cog):
         chan_display = getattr(interaction.channel, "mention", str(interaction.channel_id or "DM"))
         embed.add_field(name=Messages.FIELD_CHANNEL, value=chan_display, inline=True)
 
-        if hasattr(interaction, "data") and isinstance(interaction.data, dict) and "options" in interaction.data:
-            opts = [f"`{opt.get('name')}`: `{opt.get('value')}`" for opt in interaction.data["options"]]
-            if opts:
-                embed.add_field(name=Messages.FIELD_OPTIONS, value="\n".join(opts), inline=False)
+        data = getattr(interaction, "data", None)
+        if isinstance(data, dict):
+            raw_opts = data.get("options")
+            if isinstance(raw_opts, list):
+                opts = [f"`{opt.get('name')}`: `{opt.get('value')}`" for opt in raw_opts if isinstance(opt, dict)]
+                if opts:
+                    embed.add_field(name=Messages.FIELD_OPTIONS, value="\n".join(opts), inline=False)
 
         self.add_footer_info(embed, interaction.user.id)
         await self._send_embed(channel, embed)

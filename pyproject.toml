@@ -26,3 +26,32 @@ src = [".", "tests"]
 select = ["E", "F", "W"]
 ignore = ["E501"]
 
+[[tool.pyrefly.sub-config]]
+matches = "tests/**"
+
+[tool.pyrefly.sub-config.errors]
+bad-argument-type = false
+bad-argument-count = false
+bad-keyword-argument = false
+not-async = false
+
+[tool.pyright]
+pythonVersion = "3.11"
+include = ["iris", "tests", "main.py"]
+executionEnvironments = [
+    { root = "tests", extraPaths = ["."], reportArgumentType = "none", reportCallIssue = "none", reportGeneralTypeIssues = "none" },
+]
+
+[tool.mypy]
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*"]
+ignore_missing_imports = true
+
+[tool.pyrefly]
+project-includes = [
+    "**/*.py*",
+    "**/*.ipynb",
+]
+

@@ -21,11 +21,11 @@ class ElitesCog(IrisCog):
         self.service = ElitesService(bot.db)
         super().__init__(bot)
 
-    def cog_load(self):
+    async def cog_load(self) -> None:
         if not self.weekly_elites_task.is_running():
             self.weekly_elites_task.start()
 
-    def cog_unload(self):
+    async def cog_unload(self) -> None:
         self.weekly_elites_task.cancel()
 
     @commands.Cog.listener()
@@ -78,10 +78,13 @@ class ElitesCog(IrisCog):
     @discord.app_commands.command(name="elites", description=Messages.CMD_ELITES_DESC)
     @discord.app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     async def elites(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if guild is None:
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             log.debug(f"/elites invoked by {interaction.user.id} in guild={interaction.guild_id}")
-            view = await self._build_weekly_view(interaction.guild, interaction.user.id)
+            view = await self._build_weekly_view(guild, interaction.user.id)
             await interaction.followup.send(
                 view=view,
                 ephemeral=True,
@@ -95,7 +98,11 @@ class ElitesCog(IrisCog):
     async def on_interaction(self, interaction: discord.Interaction):
         if interaction.type != discord.InteractionType.component:
             return
-        custom_id = (interaction.data or {}).get("custom_id", "")
+        guild = interaction.guild
+        if guild is None:
+            return
+        data = interaction.data
+        custom_id = str(data.get("custom_id", "")) if data else ""
         if not custom_id.startswith("elites:"):
             return
 
@@ -110,10 +117,11 @@ class ElitesCog(IrisCog):
             return
         try:
             await interaction.response.defer()
+            view: discord.ui.LayoutView
             if tab == "weekly":
-                view = await self._build_weekly_view(interaction.guild, interaction.user.id)
+                view = await self._build_weekly_view(guild, interaction.user.id)
             else:
-                view = await self._build_leaderboard_view(interaction.guild)
+                view = await self._build_leaderboard_view(guild)
             await interaction.edit_original_response(
                 view=view,
                 allowed_mentions=discord.AllowedMentions.none(),

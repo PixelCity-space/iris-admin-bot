@@ -1,14 +1,19 @@
 """Weekly Elites calculation, role synchronization, and standings aggregation service."""
 
 import asyncio
-from collections import OrderedDict
 import datetime
 import time
+from collections import OrderedDict
 
 import discord
 
 from iris.config import ELITE_CATEGORY_CONFIG_MAP, Config, log
-from iris.discord.role_sync import delete_retired_role, ensure_guild_role, get_protected_role_ids, safe_edit_member_roles
+from iris.discord.role_sync import (
+    delete_retired_role,
+    ensure_guild_role,
+    get_protected_role_ids,
+    safe_edit_member_roles,
+)
 from iris.utils import ensure_utc, parse_color, utc_now
 
 
@@ -23,7 +28,7 @@ def select_top_eligible_elites(guild: discord.Guild, candidates, limit: int = 2)
         member = guild.get_member(uid)
         if not member:
             continue
-        if exclude_role_id != 0 and discord.utils.get(member.roles, id=exclude_role_id):
+        if exclude_role_id != 0 and any(r.id == exclude_role_id for r in member.roles):
             continue
         selected.append((uid, val))
         if len(selected) >= limit:
@@ -48,10 +53,7 @@ def build_categories(
         candidates = stats.get(cat_id, [])
         winner = select_eligible_elite(guild, candidates)
         cfg = Config.ELITE_ROLES.get(cfg_key, {})
-        if resolved_role_ids is not None:
-            role_id = resolved_role_ids.get(cfg_key, 0)
-        else:
-            role_id = cfg.get("role_id", 0)
+        role_id = resolved_role_ids.get(cfg_key, 0) if resolved_role_ids is not None else cfg.get("role_id", 0)
         categories[cat_id] = (winner, role_id)
     return categories
 
@@ -220,7 +222,7 @@ class ElitesService:
             member = guild.get_member(user_id)
             if member:
                 cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(category)
-                role_id = resolved_role_ids.get(cfg_key, 0)
+                role_id = resolved_role_ids.get(cfg_key, 0) if cfg_key else 0
                 if role_id and (member.id, role_id) not in new_role_pairs:
                     roles_to_remove.add((member, role_id))
 
@@ -298,9 +300,9 @@ class ElitesService:
         user_id: int,
         now: datetime.datetime | None = None,
     ) -> tuple[dict, dict, int, dict[str, tuple[int, float | int]], dict[str, int]]:
-        now = ensure_utc(now) if now else utc_now()
-        start_date = (now - datetime.timedelta(days=now.weekday())).date()
-        today = now.date()
+        now_utc = ensure_utc(now) if now is not None else utc_now()
+        start_date = (now_utc - datetime.timedelta(days=now_utc.weekday())).date()
+        today = now_utc.date()
         main_id = Config.get_main_id(user_id)
 
         stats, user_stats, wins_map = await asyncio.gather(

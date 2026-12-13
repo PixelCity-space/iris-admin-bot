@@ -15,7 +15,14 @@ from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.reports import ReportsCog
-from iris.rendering.cards import _OUTER_CARD_CACHE, _PREPARED_BG_CACHE, _fit_text, _load_font, _normalize_avatar_url, get_welcome_card
+from iris.rendering.cards import (
+    _OUTER_CARD_CACHE,
+    _PREPARED_BG_CACHE,
+    _fit_text,
+    _load_font,
+    _normalize_avatar_url,
+    get_welcome_card,
+)
 from iris.rendering.charts import draw_user_activity_chart
 from iris.services.activity import ActivityTracker
 from iris.services.exporter import build_server_section
@@ -29,7 +36,7 @@ async def test_archive_cog_live_batch_buffering_and_flush(e2e_env):
     alice = guild.add_member(111, "alice")
     cog = ArchiveCog(bot)
 
-    cog.cog_load()
+    await cog.cog_load()
     try:
         for i in range(1, 5):
             msg = FakeMessage(20000 + i, refs["general"], alice, content=f"buffered {i}")
@@ -44,7 +51,7 @@ async def test_archive_cog_live_batch_buffering_and_flush(e2e_env):
             row = await db.archive.get_message(20000 + i)
             assert row is not None and row["content"] == f"buffered {i}"
     finally:
-        cog.cog_unload()
+        await cog.cog_unload()
 
 
 async def test_uncached_edit_respects_bot_filter_without_updating_archive(e2e_env):
@@ -52,7 +59,7 @@ async def test_uncached_edit_respects_bot_filter_without_updating_archive(e2e_en
     other_bot = guild.add_member(888, "other_bot", bot=True)
     await db.archive.insert_message(
         21001, guild.id, refs["general"].id, other_bot.id, other_bot.name, True, "original", "",
-        datetime.datetime.now(datetime.timezone.utc),
+        datetime.datetime.now(datetime.UTC),
     )
 
     log_cog = LoggingCog(bot)
@@ -94,7 +101,7 @@ async def test_welcome_card_caches_prepared_background_without_raw_bytes_key():
         style_config={"card_width": 800, "card_height": 300},
     )
     assert len(buf.getvalue()) > 100
-    assert any(k[0] == "assets/images/boost_bg.png" for k in _PREPARED_BG_CACHE.keys())
+    assert any(k[0] == "assets/images/boost_bg.png" for k in _PREPARED_BG_CACHE)
 
 
 async def test_exporter_server_section_counts_role_members_accurately(e2e_env):
@@ -113,7 +120,7 @@ async def test_activity_tracker_reaction_cooldown_dict_is_bounded(e2e_env, monke
     bot, guild, db, refs = e2e_env
     tracker = ActivityTracker(bot)
     monkeypatch.setattr(Config, "REACTION_COOLDOWN_SECONDS", 15)
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     for uid in range(1, 5010):
         tracker.should_award_reaction(guild.id, uid, 90000 + uid, now)
     assert len(tracker._reaction_last_awarded) == 5000
@@ -163,7 +170,7 @@ async def test_db_telemetry_logs_slow_queries_and_acquire_as_warning(e2e_env, mo
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="ActivityBot"):
         await db.games.start_game_sessions_batch(
-            [(alice.id, guild.id, "Stellaris", datetime.datetime.now(datetime.timezone.utc))]
+            [(alice.id, guild.id, "Stellaris", datetime.datetime.now(datetime.UTC))]
         )
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -187,7 +194,7 @@ async def test_db_telemetry_logs_slow_queries_and_acquire_as_warning(e2e_env, mo
 async def test_server_analysis_ttl_cache_skips_repeat_db_queries(e2e_env, monkeypatch):
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=15), 2.0, False, None)
     await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, 2.0, False, None, True)
 
@@ -249,7 +256,7 @@ async def test_activity_tracker_coalesces_messages_and_reactions_when_buffering(
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
     cog = EventsCog(bot)
-    cog.cog_load()
+    await cog.cog_load()
     try:
         for i in range(1, 4):
             await cog.on_message(FakeMessage(60000 + i, refs["general"], alice, content=f"msg {i}"))
@@ -272,7 +279,7 @@ async def test_activity_tracker_coalesces_messages_and_reactions_when_buffering(
         assert alice_row is not None and alice_row["message_count"] == 3
         assert bob_row is not None and bob_row["reaction_count"] == 1
     finally:
-        cog.cog_unload()
+        await cog.cog_unload()
 
 
 async def test_stats_engine_leaderboard_cache_invalidates_on_activity_mutation(e2e_env, monkeypatch):
@@ -324,8 +331,8 @@ async def test_stats_engine_profile_bundle_reuses_rank_cache(e2e_env, monkeypatc
 async def test_archive_prune_chunks_deletes_and_card_helpers(e2e_env, monkeypatch):
     _bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    old_ts = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=60)
-    fresh_ts = datetime.datetime.now(datetime.timezone.utc)
+    old_ts = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=60)
+    fresh_ts = datetime.datetime.now(datetime.UTC)
     await db.archive.insert_messages_batch([
         (71001, guild.id, refs["general"].id, alice.id, alice.name, False, "old1", "", old_ts),
         (71002, guild.id, refs["general"].id, alice.id, alice.name, False, "old2", "", old_ts),
@@ -366,7 +373,7 @@ async def test_reaction_interaction_logs_batch_and_leaderboard_folds_pending_in_
     monkeypatch.setattr(db.activity, "get_leaderboard_data", spy_lb)
 
     cog = EventsCog(bot)
-    cog.cog_load()
+    await cog.cog_load()
     try:
         # Warm leaderboard cache first.
         top1, _ = await bot.engine.get_leaderboard(guild, timeframe="alltime")
@@ -400,7 +407,7 @@ async def test_reaction_interaction_logs_batch_and_leaderboard_folds_pending_in_
         # while still reflecting Bob's pending reaction points in RAM!
         live = {
             (guild.id, bob.id): VoiceSession(
-                started_at=datetime.datetime.now(datetime.timezone.utc),
+                started_at=datetime.datetime.now(datetime.UTC),
                 multiplier=2.0,
                 is_streaming=False,
                 stream_name=None,
@@ -418,7 +425,7 @@ async def test_reaction_interaction_logs_batch_and_leaderboard_folds_pending_in_
             rx_count = await conn.fetchval("SELECT COUNT(*) FROM reaction_history WHERE guild_id = $1", guild.id)
         assert rx_count == 1
     finally:
-        cog.cog_unload()
+        await cog.cog_unload()
 
 
 async def test_voice_finalize_skips_extra_get_user_data_and_elites_cache_invalidates(e2e_env, monkeypatch):
@@ -426,7 +433,7 @@ async def test_voice_finalize_skips_extra_get_user_data_and_elites_cache_invalid
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 

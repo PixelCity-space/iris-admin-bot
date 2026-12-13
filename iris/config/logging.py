@@ -1,9 +1,9 @@
 """Logging configuration writing to logs/activity_bot.log and stdout."""
 
 import logging
-from logging.handlers import RotatingFileHandler
 import os
 import sys
+from logging.handlers import RotatingFileHandler
 
 _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _LOGS_DIR = os.path.join(_ROOT_DIR, "logs")
@@ -13,7 +13,7 @@ def parse_log_level(level_name: str | None, default: int = logging.INFO) -> tupl
     """Parse a logging level name (e.g. 'DEBUG', 'INFO') returning (level_int, is_valid)."""
     if not level_name:
         return default, True
-    normalized = str(level_name).strip().upper()
+    normalized = level_name.strip().upper()
     mapping = {
         "CRITICAL": logging.CRITICAL,
         "ERROR": logging.ERROR,

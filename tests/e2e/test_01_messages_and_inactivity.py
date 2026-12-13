@@ -55,7 +55,7 @@ async def test_scenario_03_bot_and_excluded_channels_ignored(e2e_env):
     alice = guild.add_member(111, "alice")
     other_bot = guild.add_member(888, "other_bot", bot=True)
 
-    old_ts = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=15)
+    old_ts = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=15)
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_activity (user_id, guild_id, last_active, points_total) VALUES ($1, $2, $3, 10)",
@@ -70,7 +70,7 @@ async def test_scenario_03_bot_and_excluded_channels_ignored(e2e_env):
 
     row = await db.activity.get_user_data(alice.id, guild.id)
     assert row["points_total"] == 10
-    assert (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - row["last_active"]).days >= 14
+    assert (datetime.datetime.now(datetime.UTC).replace(tzinfo=None) - row["last_active"]).days >= 14
     assert await db.activity.get_user_data(other_bot.id, guild.id) is None
 
 
@@ -94,7 +94,7 @@ async def test_scenario_04_stage_1_member_returning_transitions_to_stage_2(e2e_e
 async def test_scenario_05_stage_2_member_clears_after_cooldown_window(e2e_env):
     bot, guild, db, refs = e2e_env
     charlie = guild.add_member(112, "charlie", roles=[guild.default_role, refs["r_s2"]])
-    two_mins_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=2)
+    two_mins_ago = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=2)
 
     async with db.pool.acquire() as conn:
         await conn.execute(

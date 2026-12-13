@@ -1,4 +1,5 @@
 import time
+from typing import cast
 
 import discord
 from discord.ext import commands
@@ -35,16 +36,21 @@ class BoostCog(commands.Cog):
 
     @staticmethod
     async def _resolve_guild_member(message: discord.Message) -> discord.Member | None:
+        guild = message.guild
+        if guild is None:
+            return None
         author = message.author
-        if getattr(author, "guild", None) == message.guild and hasattr(author, "roles"):
+        if isinstance(author, discord.Member):
             return author
-        member = message.guild.get_member(author.id)
+        if getattr(author, "guild", None) == guild and hasattr(author, "roles"):
+            return cast(discord.Member, author)
+        member = guild.get_member(author.id)
         if member is not None:
             return member
         try:
-            return await message.guild.fetch_member(author.id)
+            return await guild.fetch_member(author.id)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
-            log.warning(f"Could not resolve boost message author {author.id} in {message.guild.name}: {e}")
+            log.warning(f"Could not resolve boost message author {author.id} in {guild.name}: {e}")
             return None
 
     @commands.Cog.listener()

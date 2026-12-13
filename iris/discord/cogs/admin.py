@@ -13,7 +13,7 @@ class AdminCog(IrisCog):
 
     async def _sync_tree(self, guild: discord.Guild, mode: str | None = None) -> str:
         for cog in self.bot.cogs.values():
-            if hasattr(cog, "refresh_descriptions"):
+            if isinstance(cog, IrisCog):
                 cog.refresh_descriptions(guild)
 
         if mode == "global":
@@ -30,6 +30,9 @@ class AdminCog(IrisCog):
     @commands.guild_only()
     @is_owner_prefix()
     async def sync_prefix(self, ctx: commands.Context, spec: str | None = None):
+        guild = ctx.guild
+        if guild is None:
+            return
         if Config.ADMIN_CHANNEL_ID != 0 and ctx.channel.id != Config.ADMIN_CHANNEL_ID:
             log.warning(
                 f"Blocked prefix sync by {ctx.author} ({ctx.author.id}) in disallowed channel {ctx.channel.id} "
@@ -37,13 +40,16 @@ class AdminCog(IrisCog):
             )
             await ctx.send(Messages.ERR_ADMIN_ONLY.format(id=Config.ADMIN_CHANNEL_ID))
             return
-        await ctx.send(await self._sync_tree(ctx.guild, spec))
-        log.info(f"Command tree synced via prefix by {ctx.author} ({ctx.author.id}) [mode={spec or 'guild'}] in {ctx.guild.name}")
+        await ctx.send(await self._sync_tree(guild, spec))
+        log.info(f"Command tree synced via prefix by {ctx.author} ({ctx.author.id}) [mode={spec or 'guild'}] in {guild.name}")
 
     @commands.command(name=f"clear_commands{Config.SUFFIX}", help=Messages.CMD_CLEAR_HELP)
     @commands.guild_only()
     @is_owner_prefix()
     async def clear_commands_prefix(self, ctx: commands.Context):
+        guild = ctx.guild
+        if guild is None:
+            return
         if Config.ADMIN_CHANNEL_ID != 0 and ctx.channel.id != Config.ADMIN_CHANNEL_ID:
             log.warning(
                 f"Blocked prefix clear_commands by {ctx.author} ({ctx.author.id}) in disallowed channel {ctx.channel.id} "
@@ -55,11 +61,11 @@ class AdminCog(IrisCog):
         self.bot.tree.clear_commands(guild=None)
         await self.bot.tree.sync(guild=None)
 
-        self.bot.tree.clear_commands(guild=ctx.guild)
-        await self.bot.tree.sync(guild=ctx.guild)
+        self.bot.tree.clear_commands(guild=guild)
+        await self.bot.tree.sync(guild=guild)
 
         await ctx.send(Messages.CMD_CLEAR_DONE.format(cmd=f"{Config.PREFIX}sync{Config.SUFFIX}"))
-        log.warning(f"All global and guild slash commands cleared via prefix by {ctx.author} ({ctx.author.id}) in {ctx.guild.name}")
+        log.warning(f"All global and guild slash commands cleared via prefix by {ctx.author} ({ctx.author.id}) in {guild.name}")
 
     @app_commands.command(name="sync", description=Messages.CMD_SYNC_DESC)
     @app_commands.describe(mode=Messages.CMD_SYNC_MODE_DESC)
@@ -73,9 +79,12 @@ class AdminCog(IrisCog):
     @app_commands.default_permissions(administrator=True)
     @is_owner_slash()
     async def sync_slash(self, interaction: discord.Interaction, mode: str = "guild"):
+        guild = interaction.guild
+        if guild is None:
+            return
         await interaction.response.defer(ephemeral=True)
-        await interaction.followup.send(await self._sync_tree(interaction.guild, mode))
-        log.info(f"Command tree synced via /sync by {interaction.user} ({interaction.user.id}) [mode={mode}] in {interaction.guild.name}")
+        await interaction.followup.send(await self._sync_tree(guild, mode))
+        log.info(f"Command tree synced via /sync by {interaction.user} ({interaction.user.id}) [mode={mode}] in {guild.name}")
 
 
 async def setup(bot):

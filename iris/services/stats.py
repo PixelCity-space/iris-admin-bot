@@ -1,8 +1,8 @@
 import asyncio
-from collections import OrderedDict
-from dataclasses import dataclass
 import datetime
 import time
+from collections import OrderedDict
+from dataclasses import dataclass
 
 from iris.config import Config
 from iris.config.logging import log
@@ -254,6 +254,7 @@ class StatsEngine:
     ) -> UserProfileStats:
         real_last_active = (u_raw.get("last_active") if u_raw else None) or now_utc
         real_spotify = (u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0
+        rank: int | None
 
         if days:
             cached_rank = self._get_cached_rank(guild.id, user_id, days)
@@ -305,9 +306,9 @@ class StatsEngine:
             user=user,
             points=u_stats["points"] + live_points,
             rank=rank,
-            message_count=u_stats["messages"],
-            reaction_count=u_stats["reactions"],
-            media_count=u_stats.get("media", 0),
+            message_count=int(u_stats["messages"] or 0),
+            reaction_count=int(u_stats["reactions"] or 0),
+            media_count=int(u_stats.get("media", 0) or 0),
             voice_minutes=u_stats["voice"],
             stream_minutes=u_stats["stream"],
             spotify_minutes=real_spotify if days is None else (u_stats.get("spotify", 0.0) or 0.0),

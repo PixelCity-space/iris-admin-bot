@@ -3,16 +3,20 @@
 import datetime
 import json
 import logging
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import discord
-from discord.ext import commands
 import pytest
+from discord.ext import commands
 
+import main as entrypoint
 from iris.bot import IrisBot
-from iris.config import Config, Messages
-from iris.config import i18n
-from iris.config.logging import configure_log_level, log as activity_log
+from iris.config import Config, Messages, i18n
+from iris.config.logging import configure_log_level
+from iris.config.logging import log as activity_log
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
@@ -79,7 +83,7 @@ async def test_archive_flush_requeues_batch_on_db_failure(e2e_env, monkeypatch):
     alice = guild.add_member(111, "alice")
     cog = ArchiveCog(bot)
 
-    cog.cog_load()
+    await cog.cog_load()
     try:
         msg = FakeMessage(30001, refs["general"], alice, content="do not lose me")
         await cog.on_message(msg)
@@ -101,7 +105,7 @@ async def test_archive_flush_requeues_batch_on_db_failure(e2e_env, monkeypatch):
         stored = await db.archive.get_message(30001)
         assert stored is not None and stored["content"] == "do not lose me"
     finally:
-        cog.cog_unload()
+        await cog.cog_unload()
 
 
 async def test_reaction_roles_forbidden_fetch_does_not_duplicate_panel(e2e_env, monkeypatch):
@@ -241,7 +245,7 @@ async def test_audit_log_and_author_lookup_survive_transient_http_errors(e2e_env
     assert len(refs["logs"].messages) == 1
 
     async def http_err_fetch(_mid: int):
-        raise discord.HTTPException(SimpleNamespace(status=503, reason="Unavailable"), "unavailable")
+        raise discord.HTTPException(cast(Any, SimpleNamespace(status=503, reason="Unavailable")), "unavailable")
 
     monkeypatch.setattr(refs["general"], "fetch_message", http_err_fetch)
     caplog.clear()
@@ -400,7 +404,7 @@ async def test_voice_multiplier_required_and_qualified_state_survives_reconcile(
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=25), 2.0, False, None, is_qualified=True)
 
     with pytest.raises(ValueError, match="multiplier must not be None"):
@@ -444,7 +448,7 @@ async def test_elites_unresolved_role_does_not_record_phantom_win(e2e_env, monke
             day,
         )
 
-    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     cog = ElitesCog(bot)
     with caplog.at_level(logging.ERROR, logger="ActivityBot"):
         await cog.service.run_weekly_elites(guild, now=monday)
@@ -513,11 +517,6 @@ async def test_safe_edit_member_roles_and_embed_missing_image_log_context(e2e_en
 
 
 def test_example_configs_load_validate_and_init_does_not_overwrite(tmp_path, monkeypatch):
-    from pathlib import Path
-    import shutil
-
-    import main as entrypoint
-
     real_root = Path(Config.ROOT_DIR)
     (tmp_path / ".env.example").write_text((real_root / ".env.example").read_text(encoding="utf-8"), encoding="utf-8")
     cfg_dst = tmp_path / "config"

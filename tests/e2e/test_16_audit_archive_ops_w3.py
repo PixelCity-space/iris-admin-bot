@@ -23,7 +23,7 @@ async def test_scenario_135_missing_view_audit_log_permission_still_logs_role_an
     new_role = guild.add_role(5060, "ModRole", position=2)
     temp_chan = guild.add_channel(1060, "ephemeral-chat")
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     mod_x = guild.add_member(777, "mod_x")
     guild.audit_entries.append(
         SimpleNamespace(action=discord.AuditLogAction.role_create, target=SimpleNamespace(id=new_role.id), user=mod_x, created_at=now)
@@ -41,7 +41,7 @@ async def test_scenario_135_missing_view_audit_log_permission_still_logs_role_an
 async def test_scenario_136_archive_disabled_skips_uncached_delete_and_log_self_filters_bot_msg(e2e_env, monkeypatch):
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     await db.archive.insert_message(9701, guild.id, refs["general"].id, alice.id, alice.name, False, "secret", "", now)
     await db.archive.insert_message(9702, guild.id, refs["general"].id, bot.user.id, bot.user.name, True, "bot msg", "", now)
 
@@ -70,7 +70,7 @@ async def test_scenario_137_historical_sync_paginates_cursor_until_empty_marks_c
         if ch.id != refs["general"].id:
             await db.archive.update_sync_state(guild.id, ch.id, None, True)
 
-    base = datetime.datetime(2026, 12, 1, 12, 0, tzinfo=datetime.timezone.utc)
+    base = datetime.datetime(2026, 12, 1, 12, 0, tzinfo=datetime.UTC)
     for i in range(1, 6):
         refs["general"].messages.append(
             FakeMessage(1000 + i, refs["general"], alice, content=f"msg {i}", created_at=base + datetime.timedelta(minutes=i))
@@ -92,7 +92,7 @@ async def test_scenario_137_historical_sync_paginates_cursor_until_empty_marks_c
 async def test_scenario_138_archive_prune_respects_retention_zero_vs_positive_days(e2e_env, monkeypatch):
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     old_ts = now - datetime.timedelta(days=400)
     recent_ts = now - datetime.timedelta(days=5)
 

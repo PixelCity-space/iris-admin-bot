@@ -1,7 +1,8 @@
 import argparse
-from pathlib import Path
+import importlib
 import shutil
 import sys
+from pathlib import Path
 
 
 def init_local_configs(root_dir: Path | None = None, *, force: bool = False) -> tuple[list[Path], list[Path]]:
@@ -61,9 +62,8 @@ def cli(argv: list[str] | None = None) -> None:
         if not args.check:
             return
 
-    from iris.bot import main
-
-    main(check_only=args.check)
+    # Defer importing iris.bot (which initializes Config) so --init works on fresh clones.
+    importlib.import_module("iris.bot").main(check_only=args.check)
 
 
 if __name__ == "__main__":

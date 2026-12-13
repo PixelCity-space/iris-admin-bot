@@ -6,7 +6,6 @@ from iris.config import log
 from iris.db.base import BaseRepository
 from iris.utils import to_naive_utc, utc_now
 
-
 _PRUNE_BATCH_SIZE = 10000
 
 _INSERT_MESSAGE_SQL = """
@@ -56,7 +55,7 @@ class ArchiveRepository(BaseRepository):
         async with self.pool.acquire() as conn:
             await conn.execute(
                 _INSERT_MESSAGE_SQL,
-                message_id, guild_id, channel_id, user_id, username, bool(is_bot), content, attachments, ts,
+                message_id, guild_id, channel_id, user_id, username, is_bot, content, attachments, ts,
             )
 
     async def insert_messages_batch(self, records: list[tuple]) -> None:

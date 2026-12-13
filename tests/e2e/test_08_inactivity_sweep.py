@@ -12,7 +12,7 @@ async def test_scenario_55_inactivity_sweep_assigns_s1_and_expires_s2_grace(e2e_
     dan = guild.add_member(111, "dan", roles=[guild.default_role, refs["r_s2"]])
     eve = guild.add_member(222, "eve", roles=[guild.default_role, refs["r_s2"]])
 
-    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
     async with db.pool.acquire() as conn:
         # Dan inactive for 16d (>14) -> should get S1 & lose S2.
         await conn.execute(
@@ -55,7 +55,7 @@ async def test_scenario_57_forbidden_on_one_inactive_member_preserves_grace_and_
     user_a = guild.add_member(111, "user_a", roles=[guild.default_role, high_s2])
     user_b = guild.add_member(222, "user_b")
 
-    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_activity (user_id, guild_id, last_active, returned_at) VALUES ($1, $2, $3, $4)",
@@ -81,7 +81,7 @@ async def test_scenario_58_threshold_zero_disables_basic_member_awards(e2e_env, 
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -97,7 +97,7 @@ async def test_scenario_58_threshold_zero_disables_basic_member_awards(e2e_env, 
 
 async def test_scenario_59_leave_and_rejoin_preserves_earliest_joined_at_on_ready(e2e_env):
     bot, guild, db, refs = e2e_env
-    orig_join = datetime.datetime(2025, 2, 1, tzinfo=datetime.timezone.utc)
+    orig_join = datetime.datetime(2025, 2, 1, tzinfo=datetime.UTC)
     dan = guild.add_member(444, "dan", joined_at=orig_join)
 
     cog = EventsCog(bot)
@@ -105,7 +105,7 @@ async def test_scenario_59_leave_and_rejoin_preserves_earliest_joined_at_on_read
     await cog.on_member_remove(dan)
 
     # Rejoins later with newer joined_at
-    dan.joined_at = datetime.datetime(2026, 12, 13, tzinfo=datetime.timezone.utc)
+    dan.joined_at = datetime.datetime(2026, 12, 13, tzinfo=datetime.UTC)
     await cog.on_member_join(dan)
     await cog.on_ready()
 

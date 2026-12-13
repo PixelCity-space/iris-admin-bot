@@ -405,7 +405,7 @@ class ActivityRepository(BaseRepository):
                     bucket[0] += pts
                     bucket[1] += v_mins
 
-        top_channel = max(channel_points, key=channel_points.get) if channel_points else None
+        top_channel = max(channel_points, key=lambda cid: channel_points[cid]) if channel_points else None
         daily_activity = [(d, vals[0], vals[1]) for d, vals in daily_totals.items()]
 
         return {

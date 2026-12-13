@@ -56,7 +56,7 @@ class VoiceTracker:
         self.active_sessions[session_key] = VoiceSession(
             started_at=now,
             multiplier=tier,
-            is_streaming=bool(is_streaming),
+            is_streaming=is_streaming,
             stream_name=stream_name,
             is_qualified=is_qual,
         )
@@ -113,8 +113,16 @@ class VoiceTracker:
         is_qual: bool,
         member_for_award: discord.Member | None = None,
     ) -> None:
-        basic_role = guild.get_role(Config.BASIC_MEMBER_ROLE_ID) if (is_qual and member_for_award is not None and Config.BASIC_MEMBER_THRESHOLD_MINS > 0) else None
-        needs_award_check = basic_role is not None and basic_role not in member_for_award.roles
+        basic_role = (
+            guild.get_role(Config.BASIC_MEMBER_ROLE_ID)
+            if (is_qual and member_for_award is not None and Config.BASIC_MEMBER_THRESHOLD_MINS > 0)
+            else None
+        )
+        needs_award_check = (
+            basic_role is not None
+            and member_for_award is not None
+            and basic_role not in member_for_award.roles
+        )
         tx_stats: dict | None = {} if needs_award_check else None
 
         mins = await self.db.voice.finalize_voice_session_tx(
@@ -123,7 +131,7 @@ class VoiceTracker:
             channel_id,
             now,
             mult,
-            bool(is_streaming),
+            is_streaming,
             stream_name,
             is_qual,
             overlap_fn=lambda start: self._collect_overlaps(main_id, guild, channel_id, start, now),
@@ -139,7 +147,7 @@ class VoiceTracker:
             f"Voice session finalized: main={main_id}, guild={guild.id}, channel={channel_id}, "
             f"mins={mins:.2f}, mult={mult}, qualified={is_qual}, stream={is_streaming}"
         )
-        if needs_award_check:
+        if needs_award_check and member_for_award is not None and tx_stats is not None:
             await self.inactivity.check_basic_member_award(
                 member_for_award,
                 qualified_minutes=tx_stats.get("qualified_voice_minutes"),
@@ -185,19 +193,25 @@ class VoiceTracker:
 
                 if session_key in db_sessions:
                     sess = db_sessions[session_key]
+                    started_at = ensure_utc(sess["joined_at"])
+                    if started_at is None:
+                        continue
                     self.active_sessions[session_key] = VoiceSession(
-                        started_at=ensure_utc(sess["joined_at"]),
+                        started_at=started_at,
                         multiplier=tier,
-                        is_streaming=bool(is_streaming),
+                        is_streaming=is_streaming,
                         stream_name=stream_name,
                         is_qualified=is_qual,
                     )
                 elif VoiceRules.is_active_voice(linked_accounts):
-                    active_channel = self._get_active_voice_channel(linked_accounts, m.voice.channel)
+                    voice_channel = m.voice.channel if m.voice else None
+                    active_channel = self._get_active_voice_channel(linked_accounts, voice_channel)
+                    if active_channel is None:
+                        continue
                     self.active_sessions[session_key] = VoiceSession(
                         started_at=now,
                         multiplier=tier,
-                        is_streaming=bool(is_streaming),
+                        is_streaming=is_streaming,
                         stream_name=stream_name,
                         is_qualified=is_qual,
                     )
@@ -251,7 +265,7 @@ class VoiceTracker:
 
         transitions = []
         seen_mains: set[int] = set()
-        for other in channel.members:
+        for other in getattr(channel, "members", ()):
             if other.id == exclude_member_id or other.bot:
                 continue
             m_main_id = Config.get_main_id(other.id)

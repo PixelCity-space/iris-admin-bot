@@ -46,7 +46,7 @@ async def test_scenario_77_ban_and_unban_attach_moderator_and_ignore_bots(e2e_en
     mod_x = guild.add_member(777, "mod_x")
     other_bot = guild.add_member(888, "other_bot", bot=True)
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     guild.audit_entries.extend([
         SimpleNamespace(action=discord.AuditLogAction.ban, target=SimpleNamespace(id=bob.id), user=mod_x, created_at=now),
         SimpleNamespace(action=discord.AuditLogAction.unban, target=SimpleNamespace(id=bob.id), user=mod_x, created_at=now),
@@ -68,7 +68,7 @@ async def test_scenario_78_role_create_and_channel_update_delete_log_actor(e2e_e
     new_role = guild.add_role(5055, "RaidLeader", position=2)
     temp_chan = guild.add_channel(1055, "temp-voice")
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     guild.audit_entries.extend([
         SimpleNamespace(action=discord.AuditLogAction.role_create, target=SimpleNamespace(id=new_role.id), user=mod_x, created_at=now),
         SimpleNamespace(action=discord.AuditLogAction.channel_update, target=SimpleNamespace(id=refs["general"].id), user=mod_x, created_at=now),
@@ -166,7 +166,7 @@ async def test_scenario_98_bulk_emoji_audit_logs_single_request_and_reaction_ski
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     new_emojis = [FakeEmoji(900 + i, f"e_{i}") for i in range(6)]
     for e in new_emojis:
         guild.audit_entries.append(

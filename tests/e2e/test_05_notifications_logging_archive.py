@@ -37,7 +37,7 @@ async def test_scenario_32_boost_dedup_within_15s_and_allows_later_boost(e2e_env
 
     cog = BoostCog(bot)
     before = SimpleNamespace(id=alice.id, bot=False, guild=guild, premium_since=None)
-    alice.premium_since = datetime.datetime.now(datetime.timezone.utc)
+    alice.premium_since = datetime.datetime.now(datetime.UTC)
     await cog.on_member_update(before, alice)
 
     # Secondary Discord system message 1s later -> deduped.
@@ -97,7 +97,7 @@ async def test_scenario_35_uncached_delete_recovers_from_archive_and_ignores_bot
 
     await db.archive.insert_message(
         7001, guild.id, refs["general"].id, alice.id, alice.name, False, "secret text", "https://img/a.png",
-        datetime.datetime.now(datetime.timezone.utc),
+        datetime.datetime.now(datetime.UTC),
     )
 
     archive_cog = ArchiveCog(bot)
@@ -135,7 +135,7 @@ async def test_scenario_37_uncached_edit_to_empty_text_updates_archive_and_logs(
     alice = guild.add_member(111, "alice")
     await db.archive.insert_message(
         7020, guild.id, refs["general"].id, alice.id, alice.name, False, "hello world", "https://img/pic.png",
-        datetime.datetime.now(datetime.timezone.utc),
+        datetime.datetime.now(datetime.UTC),
     )
 
     log_cog = LoggingCog(bot)
@@ -158,7 +158,7 @@ async def test_scenario_38_audit_log_lookup_rejects_stale_entries(e2e_env):
     mod_old = guild.add_member(777, "old_mod")
     role_a = guild.add_role(5010, "RoleA", position=2)
 
-    stale_ts = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)
+    stale_ts = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=5)
     guild.audit_entries.append(
         SimpleNamespace(
             action=discord.AuditLogAction.role_update,
@@ -178,7 +178,7 @@ async def test_scenario_39_historical_sync_backfills_and_prunes_retention(e2e_en
     alice = guild.add_member(111, "alice")
 
     # Populate 250 real messages into #general (oldest id 1001..1250).
-    base_ts = datetime.datetime.now(datetime.timezone.utc)
+    base_ts = datetime.datetime.now(datetime.UTC)
     for idx in range(250):
         created = base_ts - datetime.timedelta(days=40 if idx < 50 else 1)
         refs["general"].messages.append(

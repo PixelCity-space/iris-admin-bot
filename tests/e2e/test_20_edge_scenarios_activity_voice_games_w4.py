@@ -5,12 +5,14 @@ import logging
 from types import SimpleNamespace
 
 import discord
+from discord.ext import commands
 
 from iris.bot import IrisBot
 from iris.config import Config
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
+from iris.discord.cogs.stats import StatsCog
 from tests.e2e.fakes import FakeInteraction, FakeMessage, _forbidden, move_member_voice
 
 
@@ -139,8 +141,8 @@ async def test_edge_05_graceful_shutdown_flushes_activity_and_archive_before_db_
 
     monkeypatch.setattr(Config, "LOGGING", {**Config.LOGGING, "archive": {"enabled": True, "retention_days": 30}})
 
-    events_cog.cog_load()
-    archive_cog.cog_load()
+    await events_cog.cog_load()
+    await archive_cog.cog_load()
     try:
         for i in range(1, 4):
             msg = FakeMessage(90500 + i, refs["general"], alice, content=f"msg {i}")
@@ -193,14 +195,14 @@ async def test_edge_05_graceful_shutdown_flushes_activity_and_archive_before_db_
         monkeypatch.setattr(bot.activity_tracker, "flush_pending_activity", track_act)
         monkeypatch.setattr(archive_cog, "flush_pending_messages", track_arch)
         monkeypatch.setattr(db, "close", track_close)
-        monkeypatch.setattr(discord.ext.commands.Bot, "close", _fake_guild_close)
+        monkeypatch.setattr(commands.Bot, "close", _fake_guild_close)
 
         await real_bot.close()
 
         assert order == ["flush_activity", "flush_archive", "db_close"]
     finally:
-        events_cog.cog_unload()
-        archive_cog.cog_unload()
+        await events_cog.cog_unload()
+        await archive_cog.cog_unload()
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +215,7 @@ async def test_edge_06_joining_self_deafened_earns_zero_until_undeafened(e2e_env
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -244,7 +246,7 @@ async def test_edge_07_last_peer_leaving_3_person_call_drops_remaining_user_to_s
     bob = guild.add_member(222, "bob")
     charlie = guild.add_member(333, "charlie")
 
-    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -282,7 +284,7 @@ async def test_edge_08_main_in_afk_does_not_terminate_alts_active_peer_voice_ses
     alice = guild.add_member(111, "alice")
     monkeypatch.setattr(Config, "USER_MAPPING", {alt_bob.id: main_bob.id})
 
-    t0 = datetime.datetime(2026, 12, 13, 13, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 13, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -310,7 +312,7 @@ async def test_edge_09_rapid_channel_hopping_produces_non_negative_sessions_and_
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 14, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 14, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -344,7 +346,7 @@ async def test_edge_10_pre_downtime_and_post_boot_voice_combine_for_basic_member
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t_boot = datetime.datetime(2026, 12, 13, 15, 0, tzinfo=datetime.timezone.utc)
+    t_boot = datetime.datetime(2026, 12, 13, 15, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t_boot}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
     monkeypatch.setattr("iris.discord.cogs.events.utc_now", lambda: now_ref["t"])
@@ -373,7 +375,7 @@ async def test_edge_11_member_leaves_guild_mid_call_saves_stats_without_crash(e2
     alice = guild.add_member(111, "alice")
     bob = guild.add_member(222, "bob")
 
-    t0 = datetime.datetime(2026, 12, 13, 16, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 16, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -403,7 +405,7 @@ async def test_edge_12_main_and_two_alts_with_peer_record_single_overlap(e2e_env
     alice = guild.add_member(111, "alice")
     monkeypatch.setattr(Config, "USER_MAPPING", {alt1.id: main_bob.id, alt2.id: main_bob.id})
 
-    t0 = datetime.datetime(2026, 12, 13, 17, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 17, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -423,10 +425,10 @@ async def test_edge_12_main_and_two_alts_with_peer_record_single_overlap(e2e_env
 async def test_edge_13_ensure_users_exist_keeps_earliest_joined_at_across_main_and_alt(e2e_env, monkeypatch):
     bot, guild, db, _refs = e2e_env
     alt_early = guild.add_member(
-        200, "alt_early", joined_at=datetime.datetime(2023, 5, 1, tzinfo=datetime.timezone.utc)
+        200, "alt_early", joined_at=datetime.datetime(2023, 5, 1, tzinfo=datetime.UTC)
     )
     main_late = guild.add_member(
-        100, "main_late", joined_at=datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        100, "main_late", joined_at=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
     )
     # Put Main first in guild.members before Alt to test ordering invariance.
     guild.members[:] = [main_late, alt_early]
@@ -448,7 +450,7 @@ async def test_edge_14_alt_running_me_during_live_voice_merges_main_db_stats_and
     monkeypatch.setattr(Config, "USER_MAPPING", {alt_bob.id: main_bob.id})
 
     await db.activity.record_message_activity(main_bob.id, guild.id, refs["general"].id, points=50.0)
-    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: t0)
     monkeypatch.setattr("iris.services.stats.utc_now", lambda: t0 + datetime.timedelta(minutes=10))
 
@@ -456,7 +458,6 @@ async def test_edge_14_alt_running_me_during_live_voice_merges_main_db_stats_and
     b, a = move_member_voice(alt_bob, refs["voice1"])
     await bot.voice_tracker.handle_voice_state_update(alt_bob, b, a)
 
-    from iris.discord.cogs.stats import StatsCog
     cog = StatsCog(bot)
     inter = FakeInteraction(guild, alt_bob)
     await cog.me.callback(cog, inter)
@@ -558,7 +559,7 @@ async def test_edge_15b_preflight_and_rollback_protect_partial_stage_transitions
 async def test_edge_16_manual_stage1_removal_still_clears_orphan_stage2_after_cooldown(e2e_env, monkeypatch):
     bot, guild, db, refs = e2e_env
     charlie = guild.add_member(112, "charlie", roles=[guild.default_role, refs["r_s2"]])
-    returned = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)
+    returned = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=5)
     await db.activity.update_activity(charlie.id, guild.id)
     await db.activity.set_returned_at(charlie.id, guild.id, returned)
 
@@ -577,17 +578,17 @@ async def test_edge_17_losing_exempt_role_later_unlocks_basic_member_on_next_voi
     # Seed 25 already-accumulated qualified minutes from prior calls.
     await db.voice.start_voice_session(
         alice.id, guild.id, refs["voice1"].id,
-        datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.timezone.utc), 2.0, False, None, is_qualified=True
+        datetime.datetime(2026, 12, 13, 10, 0, tzinfo=datetime.UTC), 2.0, False, None, is_qualified=True
     )
     await db.voice.finalize_voice_session_tx(
         alice.id, guild.id, refs["voice1"].id,
-        datetime.datetime(2026, 12, 13, 10, 25, tzinfo=datetime.timezone.utc), 2.0, False, None, True
+        datetime.datetime(2026, 12, 13, 10, 25, tzinfo=datetime.UTC), 2.0, False, None, True
     )
     assert refs["r_basic"] not in alice.roles
 
     # Admin removes Exempt role; Alice completes one 2-minute qualified voice call.
     alice.roles.remove(refs["r_exempt"])
-    t0 = datetime.datetime(2026, 12, 13, 11, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 11, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.voice_tracker.utc_now", lambda: now_ref["t"])
 
@@ -618,7 +619,7 @@ async def test_edge_18_main_recovering_from_stage1_updates_both_main_and_alt(e2e
 async def test_edge_19_stage2_member_going_inactive_returns_directly_to_stage1_and_clears_returned_at(e2e_env):
     bot, guild, db, refs = e2e_env
     charlie = guild.add_member(112, "charlie", roles=[guild.default_role, refs["r_s2"]])
-    old = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=Config.STAGE_1_DAYS + 2)
+    old = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=Config.STAGE_1_DAYS + 2)
     await db.activity.update_activity(charlie.id, guild.id)
     async with db.pool.acquire() as conn:
         await conn.execute(
@@ -645,7 +646,7 @@ async def test_edge_20_franchise_subgame_switch_keeps_single_continuous_session(
     guild.add_role(4001, "WoW", position=2)
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 
@@ -680,7 +681,7 @@ async def test_edge_21_closing_game_keeps_concurrent_spotify_session_running(e2e
     guild.add_role(4002, "Dota2", position=2)
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 
@@ -717,7 +718,7 @@ async def test_edge_22_missing_discord_game_role_still_logs_playtime_in_db(e2e_e
     bot, guild, db, _refs = e2e_env
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 21, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 21, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 
@@ -740,7 +741,7 @@ async def test_edge_23_going_invisible_closes_spotify_and_persists_minutes(e2e_e
     bot, guild, db, _refs = e2e_env
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 21, 30, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 21, 30, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 

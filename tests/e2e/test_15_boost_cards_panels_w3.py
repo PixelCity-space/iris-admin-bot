@@ -39,7 +39,7 @@ async def test_scenario_128_boost_system_msg_uses_fetch_member_and_dedups_member
     t["now"] = 101.0
     before = SimpleNamespace(id=alice.id, bot=False, premium_since=None)
     after = alice
-    after.premium_since = datetime.datetime.now(datetime.timezone.utc)
+    after.premium_since = datetime.datetime.now(datetime.UTC)
     await cog.on_member_update(before, after)
 
     assert len(refs["boost"].messages) == 1

@@ -40,7 +40,7 @@ async def test_scenario_14_main_and_alt_concurrent_game_session_not_closed_early
     guild.add_role(4002, "Dota2", position=2)
     monkeypatch.setattr(Config, "USER_MAPPING", {alt_bob.id: main_bob.id})
 
-    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 
@@ -120,7 +120,7 @@ async def test_scenario_17_inactive_game_cleanup_ignores_manual_and_logs_forbidd
     alice = guild.add_member(111, "alice", roles=[guild.default_role, r_wow, r_high])
     bob = guild.add_member(222, "bob", roles=[guild.default_role, r_wow])
 
-    stale_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=31)).replace(tzinfo=None)
+    stale_ts = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=31)).replace(tzinfo=None)
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO game_activity (user_id, guild_id, role_name, last_played, total_minutes, bot_assigned) VALUES ($1, $2, 'WoW', $3, 100, 1)",
@@ -230,7 +230,7 @@ async def test_scenario_96_add_game_minutes_refreshes_last_played_and_prevents_s
     r_wow = guild.add_role(4001, "WoW", position=2)
     alice = guild.add_member(111, "alice", roles=[guild.default_role, r_wow])
 
-    stale_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=59)).replace(tzinfo=None)
+    stale_ts = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=59)).replace(tzinfo=None)
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO game_activity (user_id, guild_id, role_name, last_played, total_minutes, bot_assigned) VALUES ($1, $2, 'WoW', $3, 60, 1)",

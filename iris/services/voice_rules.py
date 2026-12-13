@@ -1,7 +1,7 @@
 """Voice session state model and voice tier / qualification rules."""
 
-from dataclasses import dataclass
 import datetime
+from dataclasses import dataclass
 
 import discord
 
@@ -52,9 +52,7 @@ class VoiceRules:
         afk_ch = getattr(getattr(member, "guild", None), "afk_channel", None)
         if channel.id == Config.AFK_CHANNEL_ID or (afk_ch is not None and channel == afk_ch):
             return False
-        if member.voice.self_deaf or member.voice.deaf:
-            return False
-        return True
+        return not (member.voice.self_deaf or member.voice.deaf)
 
     @classmethod
     def is_active_voice(cls, members: list[discord.Member]) -> bool:
@@ -76,6 +74,8 @@ class VoiceRules:
                     return 0, 0, 0, None, False, "Deafened"
             return 0, 0, 0, None, False, "Inactive"
 
+        if member is None or member.voice is None or member.voice.channel is None:
+            return 0, 0, 0, None, False, "Inactive"
         main_id = Config.get_main_id(member.id)
         ch = member.voice.channel
         human_main_ids = None
@@ -88,11 +88,11 @@ class VoiceRules:
         if not cls.has_human_peer(ch, main_id, human_main_ids=human_main_ids):
             return 0, 0, 0, None, False, "Solo"
 
-        base = 1 if (member.voice.self_mute or member.voice.mute) else Config.POINTS_VOICE
+        base: float = 1 if (member.voice.self_mute or member.voice.mute) else Config.POINTS_VOICE
         desc = "Muted" if base == 1 else "Voice"
 
-        stream_bonus = 0
-        video_bonus = 0
+        stream_bonus: float = 0
+        video_bonus: float = 0
         is_streaming = False
         stream_name = None
 
@@ -163,6 +163,8 @@ class VoiceRules:
         if any(role.id in Config.BASIC_MEMBER_EXCLUDED_ROLES for role in member.roles):
             return False
         if not cls._is_active_member_voice(member):
+            return False
+        if member is None or member.voice is None or member.voice.channel is None:
             return False
         if member.voice.self_mute or member.voice.mute:
             return False

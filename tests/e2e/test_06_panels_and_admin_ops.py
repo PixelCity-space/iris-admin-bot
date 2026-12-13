@@ -1,5 +1,6 @@
 """E2E Scenarios 40-47: Reaction/Button Role Panels, Permissions, /export, /sync, and Analytics."""
 
+import datetime
 import json
 from types import SimpleNamespace
 
@@ -163,8 +164,6 @@ async def test_scenario_45_full_export_produces_complete_valid_json_and_summary(
     owner = guild.add_member(1, "owner")
     alice = guild.add_member(111, "alice", roles=[guild.default_role, refs["r_s1"]])
 
-    now = Config.BOT_STARTED_AT if hasattr(Config, "BOT_STARTED_AT") else None
-    del now
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=25.0)
     await db.games.add_game_minutes(alice.id, guild.id, "WoW", 40.0)
     await db.history.log_membership_event(alice.id, guild.id, "JOIN")
@@ -210,8 +209,7 @@ async def test_scenario_47_peak_heatmap_and_presence_transient_db_error_recovery
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
 
-    import datetime
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     await db.archive.insert_message(1, guild.id, refs["general"].id, alice.id, alice.name, False, "hi", "", now)
 
     reports_cog = ReportsCog(bot)

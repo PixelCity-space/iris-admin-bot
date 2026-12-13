@@ -1,11 +1,11 @@
 """Message activity scoring, media detection, anti-spam deduplication, and reaction tracking."""
 
 import asyncio
-from collections import OrderedDict
 import datetime
 import hashlib
 import re
 import time
+from collections import OrderedDict
 
 import discord
 
@@ -204,15 +204,15 @@ class ActivityTracker:
                         cur[5] += v[5]
                         cur[6] += v[6]
                         cur[7] += v[7]
-                for k, v in daily_batch.items():
-                    cur = self._pending_daily_updates.get(k)
-                    if cur is None:
-                        self._pending_daily_updates[k] = v
+                for daily_key, dv in daily_batch.items():
+                    d_cur = self._pending_daily_updates.get(daily_key)
+                    if d_cur is None:
+                        self._pending_daily_updates[daily_key] = dv
                     else:
-                        cur[4] += v[4]
-                        cur[5] += v[5]
-                        cur[6] += v[6]
-                        cur[7] += v[7]
+                        d_cur[4] += dv[4]
+                        d_cur[5] += dv[5]
+                        d_cur[6] += dv[6]
+                        d_cur[7] += dv[7]
                 restored_rx = rx_batch + self._pending_reaction_logs
                 if len(restored_rx) > _MAX_PENDING_ACTIVITY_EVENTS:
                     dropped_rx = len(restored_rx) - _MAX_PENDING_ACTIVITY_EVENTS
@@ -233,8 +233,8 @@ class ActivityTracker:
                     )
                 if len(self._pending_daily_updates) > _MAX_PENDING_ACTIVITY_EVENTS:
                     dropped_daily = len(self._pending_daily_updates) - _MAX_PENDING_ACTIVITY_EVENTS
-                    for old_key in list(self._pending_daily_updates.keys())[:dropped_daily]:
-                        self._pending_daily_updates.pop(old_key, None)
+                    for old_daily_key in list(self._pending_daily_updates.keys())[:dropped_daily]:
+                        self._pending_daily_updates.pop(old_daily_key, None)
                     log.error(
                         f"Activity daily buffer exceeded {_MAX_PENDING_ACTIVITY_EVENTS} after flush failure; "
                         f"dropped {dropped_daily} oldest daily increments."

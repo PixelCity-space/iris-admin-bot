@@ -1,10 +1,10 @@
 """In-memory PostgreSQL-to-SQLite shim mimicking asyncpg connections and pools."""
 
-from contextlib import asynccontextmanager
 import datetime
 import re
 import sqlite3
-from typing import Any
+from contextlib import asynccontextmanager
+from typing import Any, cast
 
 from iris.db import DBManager
 from iris.db.schema import ensure_schema
@@ -301,8 +301,9 @@ class InMemoryPostgresPool:
 async def create_in_memory_db() -> DBManager:
     """Create a real DBManager wired to an in-memory SQL database with full schema."""
     db = DBManager("postgresql://in-memory/test")
-    db.pool = InMemoryPostgresPool()
-    async with db.pool.acquire() as conn:
+    pool = InMemoryPostgresPool()
+    db.pool = cast(Any, pool)
+    async with pool.acquire() as conn:
         await ensure_schema(conn)
     return db
 

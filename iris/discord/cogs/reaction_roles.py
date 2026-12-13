@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import re
+from typing import cast
 
 import discord
 from discord.ext import commands
@@ -31,7 +32,7 @@ class ReactionRolesCog(commands.Cog):
         if exc is not None:
             log.error(f"Unhandled error in init_reaction_roles task: {exc}", exc_info=exc)
 
-    def cog_unload(self):
+    async def cog_unload(self) -> None:
         if self._init_task and not self._init_task.done():
             self._init_task.cancel()
 
@@ -39,29 +40,31 @@ class ReactionRolesCog(commands.Cog):
     async def on_interaction(self, interaction: discord.Interaction):
         if interaction.type != discord.InteractionType.component:
             return
-        custom_id = (interaction.data or {}).get("custom_id", "")
+        data = interaction.data
+        custom_id = str(data.get("custom_id", "")) if data else ""
         if not custom_id.startswith("rr_btn:"):
             return
 
         try:
             role_id = int(custom_id.split(":")[1])
             guild = interaction.guild
-            if not guild:
+            if not guild or not hasattr(interaction.user, "roles"):
                 return
+            member = cast(discord.Member, interaction.user)
 
             role = guild.get_role(role_id)
             if not role:
                 await interaction.response.send_message(Messages.RR_ERROR_ROLE_NOT_FOUND, ephemeral=True)
                 return
 
-            if role in interaction.user.roles:
-                await interaction.user.remove_roles(role)
+            if role in member.roles:
+                await member.remove_roles(role)
                 await interaction.response.send_message(Messages.RR_ROLE_REMOVED.format(role=role.name), ephemeral=True)
-                log.info(f"ReactionRoleButton: Removed {role.name} from {interaction.user.display_name}")
+                log.info(f"ReactionRoleButton: Removed {role.name} from {member.display_name}")
             else:
-                await interaction.user.add_roles(role)
+                await member.add_roles(role)
                 await interaction.response.send_message(Messages.RR_ROLE_ADDED.format(role=role.name), ephemeral=True)
-                log.info(f"ReactionRoleButton: Added {role.name} to {interaction.user.display_name}")
+                log.info(f"ReactionRoleButton: Added {role.name} to {member.display_name}")
         except discord.Forbidden:
             log.warning(
                 f"Forbidden: Could not manage reaction-role button '{custom_id}' for "

@@ -84,7 +84,7 @@ class _TelemetryAcquireContext:
         self._pool = pool
         self._args = args
         self._kwargs = kwargs
-        self._inner_cm = None
+        self._inner_cm: Any = None
 
     async def __aenter__(self) -> Any:
         enabled, _, slow_acquire_ms = _get_telemetry_settings()
@@ -103,6 +103,8 @@ class _TelemetryAcquireContext:
         return TelemetryConnection(conn)
 
     async def __aexit__(self, exc_type, exc, tb) -> Any:
+        if self._inner_cm is None:
+            return None
         return await self._inner_cm.__aexit__(exc_type, exc, tb)
 
 

@@ -19,7 +19,7 @@ async def test_scenario_60_concurrent_two_tracked_games_isolate_sessions(e2e_env
     r_stel = guild.add_role(4003, "Stellaris", position=2)
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 18, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 
@@ -51,7 +51,7 @@ async def test_scenario_61_sub_6s_accidental_game_launch_dropped(e2e_env, monkey
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 19, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 19, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 
@@ -76,7 +76,7 @@ async def test_scenario_62_spotify_logs_minutes_without_role_assignment(e2e_env,
     r_spot = guild.add_role(4050, "Spotify", position=2)
     alice = guild.add_member(111, "alice")
 
-    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.timezone.utc)
+    t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.UTC)
     now_ref = {"t": t0}
     monkeypatch.setattr("iris.services.game_tracker.utc_now", lambda: now_ref["t"])
 
@@ -120,7 +120,7 @@ async def test_scenario_64_presence_cog_rotates_and_truncates_long_names(e2e_env
     alice = guild.add_member(111, "alice", display_name=long_name)
 
     await db.elites.log_elite_wins_batch([(alice.id, guild.id, "spotify", datetime.date(2026, 12, 7))])
-    bot.tracker.active_sessions[(alice.id, guild.id, "WoW")] = datetime.datetime.now(datetime.timezone.utc)
+    bot.tracker.active_sessions[(alice.id, guild.id, "WoW")] = datetime.datetime.now(datetime.UTC)
 
     monkeypatch.setattr(Config, "PRESENCE_ROTATION", ["elites", "stats"])
     cog = PresenceCog(bot)

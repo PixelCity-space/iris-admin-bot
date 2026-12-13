@@ -28,25 +28,31 @@ def parse_color(value: Any, default: int = 0x3498DB) -> int:
         return default
 
 
-def format_desc(text: str, guild: discord.Guild | None = None, bot_name: str = "Iris") -> str:
+def format_desc(
+    text: str,
+    guild: discord.Guild | None = None,
+    bot_name: str = "Iris",
+    *,
+    admin_channel_id: int = 0,
+    prefix: str = "!",
+    suffix: str = "",
+) -> str:
     """Replace config placeholders like {admin_id} or {prefix} in UI descriptions."""
     if not text:
         return text
 
-    from iris.config import Config
-
-    admin_val = str(Config.ADMIN_CHANNEL_ID)
+    admin_val = str(admin_channel_id)
 
     if guild:
-        admin_obj = guild.get_channel(Config.ADMIN_CHANNEL_ID)
+        admin_obj = guild.get_channel(admin_channel_id)
         if admin_obj:
             admin_val = admin_obj.name
 
     try:
         return text.format(
             admin_id=admin_val,
-            prefix=Config.PREFIX,
-            suffix=Config.SUFFIX,
+            prefix=prefix,
+            suffix=suffix,
             bot_name=bot_name,
         )
     except (KeyError, ValueError, IndexError) as e:
