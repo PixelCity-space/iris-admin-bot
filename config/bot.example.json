@@ -1,7 +1,6 @@
 {
     "channels": {
         "guild_id": 0,
-        "admin_id": 0,
         "afk_id": 0,
         "excluded": []
     },

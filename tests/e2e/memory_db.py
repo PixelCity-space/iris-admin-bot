@@ -32,6 +32,12 @@ _UNNEST_INSERT_RE = re.compile(
     r"SELECT\s+\*\s+FROM\s+UNNEST\s*\(([^)]+)\)\s*(.*)$",
     re.I | re.S,
 )
+_UNNEST_DELETE_RE = re.compile(
+    r"^\s*DELETE\s+FROM\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(?:AS\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s+"
+    r"USING\s+UNNEST\s*\(([^)]+)\)\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]+)\)\s+"
+    r"WHERE\s+(.+?)\s+RETURNING\s+(.+)$",
+    re.I | re.S,
+)
 
 
 def _parse_temporal(col: str, val: Any) -> Any:
@@ -266,6 +272,29 @@ class InMemoryConnection:
         self._conn.commit()
 
     async def fetch(self, sql: str, *args) -> list[InMemoryRecord]:
+        unnest_del_match = _UNNEST_DELETE_RE.match(sql)
+        if unnest_del_match:
+            table, table_alias, unnest_args, t_alias, t_cols_raw, where_sql, returning_sql = unnest_del_match.groups()
+            col_indices = [int(m.group(1)) - 1 for m in _PLACEHOLDER_RE.finditer(unnest_args)]
+            col_arrays = [list(args[idx]) for idx in col_indices]
+            if not col_arrays or len(col_arrays[0]) == 0:
+                return []
+            t_cols = [c.strip() for c in t_cols_raw.split(",")]
+            clean_where = re.sub(rf"\b{re.escape(table_alias)}\.", "", where_sql)
+            for idx, col_name in enumerate(t_cols, start=1):
+                clean_where = re.sub(rf"\b{re.escape(t_alias)}\.{re.escape(col_name)}\b", f"${idx}", clean_where)
+            clean_returning = re.sub(rf"\b{re.escape(table_alias)}\.", "", returning_sql)
+            all_rows: list[InMemoryRecord] = []
+            for row_vals in zip(*col_arrays, strict=True):
+                single_sql = f"DELETE FROM {table} WHERE {clean_where} RETURNING {clean_returning}"
+                translated, params = _translate_sql(single_sql, row_vals, self._conn)
+                if translated:
+                    cur = self._conn.execute(translated, params)
+                    cols = [desc[0] for desc in cur.description] if cur.description else []
+                    all_rows.extend(InMemoryRecord(cols, r) for r in cur.fetchall())
+            self._conn.commit()
+            return all_rows
+
         translated, params = _translate_sql(sql, args, self._conn)
         if translated is None:
             return []

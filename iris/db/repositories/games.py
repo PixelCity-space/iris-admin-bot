@@ -28,25 +28,25 @@ class GamesRepository(BaseRepository):
     async def end_game_sessions_batch(
         self, keys: list[tuple[int, int, str]]
     ) -> dict[tuple[int, int, str], datetime.datetime]:
-        """Delete multiple active_game_sessions on a single pooled connection and return their start times."""
+        """Delete multiple active_game_sessions in a single UNNEST query and return their start times."""
         if not keys:
             return {}
-        results: dict[tuple[int, int, str], datetime.datetime] = {}
+        uids = [k[0] for k in keys]
+        gids = [k[1] for k in keys]
+        gnames = [k[2] for k in keys]
         async with self.pool.acquire() as conn:
-            for user_id, guild_id, game_name in keys:
-                row = await conn.fetchrow(
-                    """
-                    DELETE FROM active_game_sessions
-                    WHERE user_id = $1 AND guild_id = $2 AND game_name = $3
-                    RETURNING started_at
-                    """,
-                    user_id,
-                    guild_id,
-                    game_name,
-                )
-                if row:
-                    results[(user_id, guild_id, game_name)] = row["started_at"]
-        return results
+            rows = await conn.fetch(
+                """
+                DELETE FROM active_game_sessions AS a
+                USING UNNEST($1::bigint[], $2::bigint[], $3::text[]) AS t(user_id, guild_id, game_name)
+                WHERE a.user_id = t.user_id AND a.guild_id = t.guild_id AND a.game_name = t.game_name
+                RETURNING a.user_id, a.guild_id, a.game_name, a.started_at
+                """,
+                uids,
+                gids,
+                gnames,
+            )
+            return {(r["user_id"], r["guild_id"], r["game_name"]): r["started_at"] for r in rows}
 
     async def get_active_game_sessions(self) -> dict[tuple[int, int, str], datetime.datetime]:
         async with self.pool.acquire() as conn:
@@ -111,7 +111,9 @@ class GamesRepository(BaseRepository):
         tf = timeframe.lower()
         if tf not in ("monthly", "alltime"):
             raise ValueError(f"Unsupported game stats timeframe: {timeframe!r}")
-        limit_clause = f" LIMIT {limit}" if limit is not None and limit > 0 else ""
+        if limit is not None and limit <= 0:
+            raise ValueError(f"Game stats limit must be positive, got {limit!r}")
+        limit_clause = f" LIMIT {limit}" if limit is not None else ""
         async with self.pool.acquire() as conn:
             if tf == "monthly":
                 cutoff = utc_today() - datetime.timedelta(days=30)

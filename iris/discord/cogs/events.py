@@ -7,6 +7,7 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, log
+from iris.discord.base import TRANSIENT_TASK_ERRORS, log_task_error
 from iris.discord.role_provisioning import sync_managed_system_roles
 from iris.services.activity_buffer import ActivityBuffer
 from iris.services.notifications import NotificationService
@@ -47,8 +48,15 @@ class EventsCog(commands.Cog):
 
     @tasks.loop(seconds=2.0)
     async def flush_activity_loop(self):
-        if self.activity_tracker.has_pending_activity:
-            await self.activity_tracker.flush_pending_activity()
+        try:
+            if self.activity_tracker.has_pending_activity:
+                await self.activity_tracker.flush_pending_activity()
+        except TRANSIENT_TASK_ERRORS as e:
+            log.error(f"Error in flush_activity_loop: {e}", exc_info=True)
+
+    @flush_activity_loop.error
+    async def on_flush_activity_error(self, error: BaseException) -> None:
+        log_task_error("flush_activity_loop", error)
 
     async def _reconcile_guild_on_ready(self, guild: discord.Guild, db_sessions: dict, now) -> None:
         try:
@@ -76,7 +84,7 @@ class EventsCog(commands.Cog):
                 self.tracker.sync_guild_games_on_ready(guild, human_members),
                 self.voice_tracker.reconcile_guild_on_ready(guild, human_members, db_sessions, now),
             )
-        except Exception as e:
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(
                 f"Error reconciling game/voice state on ready for {guild.name} ({guild.id}): "
                 f"{type(e).__name__}: {e}",
@@ -99,7 +107,7 @@ class EventsCog(commands.Cog):
     async def on_message(self, message: discord.Message):
         if message.author.bot or not message.guild:
             return
-        if message.channel.id in Config.EXCLUDED_CHANNELS:
+        if Config.is_channel_excluded(message.channel):
             return
 
         try:
@@ -172,8 +180,12 @@ class EventsCog(commands.Cog):
     async def check_inactivity_task(self):
         try:
             await self.inactivity.run_inactivity_check(self.bot.guilds)
-        except Exception as e:
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in check_inactivity_task: {e}", exc_info=True)
+
+    @check_inactivity_task.error
+    async def on_check_inactivity_error(self, error: BaseException) -> None:
+        log_task_error("check_inactivity_task", error)
 
     @check_inactivity_task.before_loop
     async def before_check_inactivity_task(self):
@@ -183,8 +195,12 @@ class EventsCog(commands.Cog):
     async def cleanup_inactive_roles_task(self):
         try:
             await self.tracker.cleanup_inactive_roles(self.bot)
-        except Exception as e:
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in cleanup_inactive_roles_task: {e}", exc_info=True)
+
+    @cleanup_inactive_roles_task.error
+    async def on_cleanup_inactive_roles_error(self, error: BaseException) -> None:
+        log_task_error("cleanup_inactive_roles_task", error)
 
     @cleanup_inactive_roles_task.before_loop
     async def before_cleanup_inactive_roles_task(self):

@@ -183,7 +183,7 @@ async def test_scenario_45_full_export_produces_complete_valid_json_and_summary(
     assert parsed["games"]["popularity_alltime"][0]["top_players"][0]["user_id"] == alice.id
 
 
-async def test_scenario_46_prefix_sync_and_clear_enforce_admin_channel(e2e_env):
+async def test_scenario_46_prefix_sync_and_clear_work_from_any_channel(e2e_env):
     bot, guild, db, refs = e2e_env
     owner = guild.add_member(1, "owner")
     cog = AdminCog(bot)
@@ -191,18 +191,10 @@ async def test_scenario_46_prefix_sync_and_clear_enforce_admin_channel(e2e_env):
     async def _send_general(msg):
         return await refs["general"].send(msg)
 
-    async def _send_admin(msg):
-        return await refs["admin"].send(msg)
-
-    ctx_wrong = SimpleNamespace(author=owner, guild=guild, channel=refs["general"], send=_send_general)
-    await cog.clear_commands_prefix.callback(cog, ctx_wrong)
-    assert len(bot.tree.cleared_calls) == 0
-    assert len(refs["general"].messages) == 1
-
-    ctx_ok = SimpleNamespace(author=owner, guild=guild, channel=refs["admin"], send=_send_admin)
-    await cog.clear_commands_prefix.callback(cog, ctx_ok)
+    ctx_general = SimpleNamespace(author=owner, guild=guild, channel=refs["general"], send=_send_general)
+    await cog.clear_commands_prefix.callback(cog, ctx_general)
     assert len(bot.tree.cleared_calls) == 2
-    await cog.sync_prefix.callback(cog, ctx_ok, "guild")
+    await cog.sync_prefix.callback(cog, ctx_general, "guild")
     assert guild.id in bot.tree.synced_calls
 
 

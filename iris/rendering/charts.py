@@ -59,8 +59,9 @@ def draw_peak_heatmap(data, title, x_label, y_label, day_names, cbar_label="Even
     for day, hour, count in data:
         d_idx = int(day)
         h_idx = int(hour)
-        if 0 <= d_idx < 7 and 0 <= h_idx < 24:
-            grid[d_idx][h_idx] += int(count)
+        if not (0 <= d_idx < 7 and 0 <= h_idx < 24):
+            raise ValueError(f"Out-of-range heatmap coordinate: day={d_idx}, hour={h_idx}")
+        grid[d_idx][h_idx] += int(count)
 
     max_count = max(v for row in grid for v in row)
     if max_count > 0:
@@ -160,9 +161,7 @@ def draw_user_activity_chart(
     dates = tuple(d.strftime("%m-%d") if hasattr(d, "strftime") else str(d)[5:10] for d, _, _ in data)
     points = tuple(round(float(p or 0), 2) for _, p, _ in data)
     voice = tuple(round(float(v or 0), 2) for _, _, v in data)
-    cache_points = tuple(round(p) for p in points)
-    cache_voice = tuple(round(v) for v in voice)
-    cache_key = ("user_activity", dates, cache_points, cache_voice, title, points_label, voice_label, y_points_label, y_voice_label)
+    cache_key = ("user_activity", dates, points, voice, title, points_label, voice_label, y_points_label, y_voice_label)
     cached = _get_cached_chart(cache_key)
     if cached is not None:
         return cached

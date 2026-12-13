@@ -1,10 +1,12 @@
 import random
 import time
 
+import asyncpg
 import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, Messages, log
+from iris.discord.base import log_task_error
 from iris.ui.spotlight import get_category_labels
 
 _PRESENCE_CACHE_TTL_SECONDS = 600.0
@@ -64,26 +66,27 @@ class PresenceCog(commands.Cog):
                     )
 
             elif category == "elites":
-                guild_ids_key = tuple(g.id for g in self.bot.guilds)
+                gid = Config.GUILD_ID
                 now_mono = time.monotonic()
                 if (
                     self._elites_cache is not None
-                    and self._elites_cache[0] == guild_ids_key
+                    and self._elites_cache[0] == (gid,)
                     and (now_mono - self._elites_cache[1]) < _PRESENCE_CACHE_TTL_SECONDS
                 ):
                     elites = self._elites_cache[2]
                 else:
-                    elites = {}
-                    for guild in self.bot.guilds:
-                        elites.update(await self.db.elites.get_last_elites(guild.id))
+                    elites = await self.db.elites.get_last_elites(gid)
                     if elites:
-                        self._elites_cache = (guild_ids_key, now_mono, elites)
+                        self._elites_cache = ((gid,), now_mono, elites)
 
                 if elites:
                     cat, uid = random.choice(list(elites.items()))
+                    labels = get_category_labels()
+                    if cat not in labels:
+                        raise KeyError(f"Unknown elite category {cat!r} in elite_history for guild {gid}")
                     user = self.bot.get_user(uid)
                     name = user.display_name if user else Messages.LB_UNKNOWN_USER.format(id=uid)
-                    cat_name = get_category_labels().get(cat, cat)
+                    cat_name = labels[cat]
                     activity = discord.Activity(
                         type=discord.ActivityType.watching,
                         name=Messages.PRESENCE_PRAISING_ELITE.replace("{user}", name).replace("{category}", cat_name),
@@ -92,29 +95,31 @@ class PresenceCog(commands.Cog):
                     category = "sassy"
 
             elif category == "games":
-                if self.bot.guilds:
-                    gid = self.bot.guilds[0].id
-                    epoch = self.db.get_activity_epoch(gid)
-                    now_mono = time.monotonic()
-                    if (
-                        self._top_game_cache is not None
-                        and self._top_game_cache[0] == gid
-                        and self._top_game_cache[1] == epoch
-                        and (now_mono - self._top_game_cache[2]) < _PRESENCE_CACHE_TTL_SECONDS
-                    ):
-                        top_game = self._top_game_cache[3]
-                    else:
-                        stats = await self.db.games.get_game_stats_report(gid, timeframe="monthly", limit=1)
-                        top_game = stats[0][0] if stats else None
-                        if top_game:
-                            self._top_game_cache = (gid, epoch, now_mono, top_game)
+                gid = Config.GUILD_ID
+                epoch = self.db.get_activity_epoch(gid)
+                now_mono = time.monotonic()
+                if (
+                    self._top_game_cache is not None
+                    and self._top_game_cache[0] == gid
+                    and self._top_game_cache[1] == epoch
+                    and (now_mono - self._top_game_cache[2]) < _PRESENCE_CACHE_TTL_SECONDS
+                ):
+                    top_game = self._top_game_cache[3]
+                else:
+                    stats = await self.db.games.get_game_stats_report(gid, timeframe="monthly", limit=1)
+                    top_game = stats[0][0] if stats else None
                     if top_game:
-                        activity = discord.Activity(
-                            type=discord.ActivityType.playing,
-                            name=Messages.PRESENCE_TOP_GAME.replace("{game}", top_game),
-                        )
+                        self._top_game_cache = (gid, epoch, now_mono, top_game)
+                if top_game:
+                    activity = discord.Activity(
+                        type=discord.ActivityType.playing,
+                        name=Messages.PRESENCE_TOP_GAME.replace("{game}", top_game),
+                    )
                 if not activity:
                     category = "sassy"
+
+            elif category != "sassy":
+                raise ValueError(f"Unknown presence rotation category: {category!r}")
 
             if category == "sassy":
                 sassy_msgs = [
@@ -131,8 +136,12 @@ class PresenceCog(commands.Cog):
                     activity.name = activity.name[:32] + "..."
                 await self.bot.change_presence(activity=activity)
                 log.debug(f"Presence updated to: {activity.name}")
-        except Exception as e:
+        except (asyncpg.PostgresError, discord.HTTPException, OSError, TimeoutError, RuntimeError) as e:
             log.error(f"Error updating presence rotation: {e}", exc_info=True)
+
+    @presence_task.error
+    async def on_presence_error(self, error: BaseException) -> None:
+        log_task_error("presence_task", error)
 
     @presence_task.before_loop
     async def before_presence_task(self):

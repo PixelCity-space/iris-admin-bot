@@ -2,19 +2,20 @@
 
 import discord
 from discord import app_commands
+from discord.ext import commands
 
 from iris.config import Config, Messages, get_feedback, log
-from iris.discord.base import IrisCog, send_interaction_error
+from iris.discord.base import send_interaction_error
 from iris.discord.checks import is_owner_slash
 from iris.services.exporter import ServerExporter
 from iris.utils import text_to_discord_file, utc_now
 
 
-class ExportCog(IrisCog):
+class ExportCog(commands.Cog):
     def __init__(self, bot):
+        self.bot = bot
         self.db = bot.db
-        self.exporter = ServerExporter(bot.db, getattr(bot, "voice_tracker", None))
-        super().__init__(bot)
+        self.exporter = ServerExporter(bot.db, bot.voice_tracker)
 
     @staticmethod
     def _build_export_summary_embed(
@@ -73,6 +74,7 @@ class ExportCog(IrisCog):
         return embed
 
     @app_commands.command(name="export", description=Messages.CMD_EXPORT_DESC)
+    @app_commands.guild_only()
     @app_commands.describe(
         section=Messages.CMD_EXPORT_SECTION_DESC,
         days=Messages.CMD_EXPORT_DAYS_DESC,
@@ -96,6 +98,11 @@ class ExportCog(IrisCog):
     ):
         guild = interaction.guild
         if guild is None:
+            await send_interaction_error(
+                interaction,
+                Messages.ERR_GENERIC.format(e="This command can only be used in a server."),
+                context="/export (DM)",
+            )
             return
         await interaction.response.defer(ephemeral=True)
         try:

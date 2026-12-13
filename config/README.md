@@ -48,7 +48,6 @@ Tracked `*.example.json` templates sit right next to them as clean starting poin
 ### 1. `bot.json`
 - **`channels`**:
   - `guild_id` *(int, required > 0)*: Target guild ID.
-  - `admin_id` *(int)*: Restricts `!sync_iris` / `!clear_commands_iris` to one channel (`0` = allow anywhere).
   - `afk_id` *(int)*: Extra AFK voice channel ID (in addition to Discord's built-in `guild.afk_channel`).
   - `excluded` *(int[])*: Text channels ignored by message/reaction scoring.
 - **`roles`**:

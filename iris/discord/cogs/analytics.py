@@ -4,19 +4,21 @@ import io
 
 import discord
 from discord import app_commands
+from discord.ext import commands
 
 from iris.config import Messages, get_feedback, log
-from iris.discord.base import IrisCog, send_interaction_error
+from iris.discord.base import send_interaction_error
 from iris.services.analytics import AnalyticsService, UnknownAnalysisTypeError
 
 
-class AnalyticsCog(IrisCog):
+class AnalyticsCog(commands.Cog):
     def __init__(self, bot):
+        self.bot = bot
         self.db = bot.db
         self.service = AnalyticsService(bot.db)
-        super().__init__(bot)
 
     @app_commands.command(name="server-analysis", description=Messages.CMD_SERVER_ANALYSIS_DESC)
+    @app_commands.guild_only()
     @app_commands.describe(
         type=Messages.CMD_SERVER_ANALYSIS_TYPE_DESC,
         timeframe=Messages.CMD_SERVER_ANALYSIS_TF_DESC,
@@ -38,6 +40,11 @@ class AnalyticsCog(IrisCog):
     async def server_analysis(self, interaction: discord.Interaction, type: str, timeframe: str):
         guild = interaction.guild
         if guild is None:
+            await send_interaction_error(
+                interaction,
+                get_feedback("ERR_GENERIC", e="This command can only be used in a server."),
+                context="/server-analysis (DM)",
+            )
             return
         guild_id = guild.id
         await interaction.response.defer(ephemeral=True)

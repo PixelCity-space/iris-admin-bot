@@ -3,19 +3,20 @@ from discord import app_commands
 from discord.ext import commands
 
 from iris.config import Config, Messages, log
-from iris.discord.base import IrisCog, send_interaction_error
+from iris.discord.base import send_interaction_error
 from iris.rendering.charts import draw_user_activity_chart, render_chart_async
 from iris.ui.views import ModernLeaderboardView, ModernProfileView
 from iris.utils import ensure_utc, utc_now
 
 
-class StatsCog(IrisCog):
+class StatsCog(commands.Cog):
     def __init__(self, bot):
+        self.bot = bot
         self.db = bot.db
         self.engine = bot.engine
-        super().__init__(bot)
 
     @app_commands.command(name="top", description=Messages.CMD_TOP_DESC)
+    @app_commands.guild_only()
     @app_commands.describe(timeframe=Messages.CMD_TOP_TF_DESC)
     @app_commands.choices(
         timeframe=[
@@ -28,6 +29,11 @@ class StatsCog(IrisCog):
     async def top(self, interaction: discord.Interaction, timeframe: str = "alltime"):
         guild = interaction.guild
         if guild is None:
+            await send_interaction_error(
+                interaction,
+                Messages.ERR_GENERIC.format(e="This command can only be used in a server."),
+                context="/top (DM)",
+            )
             return
         await interaction.response.defer(ephemeral=True)
         try:
@@ -100,10 +106,16 @@ class StatsCog(IrisCog):
         return view, chart_file
 
     @app_commands.command(name="me", description=Messages.CMD_ME_MEMBER_DESC)
+    @app_commands.guild_only()
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     async def me(self, interaction: discord.Interaction):
         guild = interaction.guild
         if guild is None:
+            await send_interaction_error(
+                interaction,
+                Messages.ERR_GENERIC.format(e="This command can only be used in a server."),
+                context="/me (DM)",
+            )
             return
         target = interaction.user
         main_id = Config.get_main_id(target.id)
@@ -128,12 +140,17 @@ class StatsCog(IrisCog):
     async def on_interaction(self, interaction: discord.Interaction):
         if interaction.type != discord.InteractionType.component:
             return
-        guild = interaction.guild
-        if guild is None:
-            return
         data = interaction.data
         custom_id = str(data.get("custom_id", "")) if data else ""
         if not custom_id.startswith("top:"):
+            return
+        guild = interaction.guild
+        if guild is None:
+            await send_interaction_error(
+                interaction,
+                Messages.ERR_GENERIC.format(e="Guild context unavailable."),
+                context="stats component",
+            )
             return
 
         parts = custom_id.split(":")

@@ -61,20 +61,38 @@ class InactivityService:
         set_returned_now = False
         cleared_returned = False
 
-        for m in all_linked:
+        async def _sync_member_stage(m: discord.Member) -> tuple[bool, bool]:
             if stage1_role and stage1_role in m.roles:
                 add_roles = (stage2_role,) if (stage2_role and stage2_role not in m.roles) else ()
                 if await safe_edit_member_roles(
                     m, add=add_roles, remove=(stage1_role,), role_label="Stage 1/2 roles"
                 ):
-                    set_returned_now = True
-            elif stage2_role and stage2_role in m.roles and returned_at is not None:
-                delta = now - ensure_utc(returned_at)
-                if (
-                    60 <= delta.total_seconds() <= (Config.STAGE_2_GRACE_DAYS * 24 * 3600)
-                    and await safe_edit_member_roles(m, remove=(stage2_role,), role_label="Stage 2 role")
-                ):
-                    cleared_returned = True
+                    return True, False
+            elif stage2_role and stage2_role in m.roles:
+                if returned_at is None:
+                    log.debug(
+                        f"Stage 2 role present for main={main_id} in {member.guild.name}, "
+                        f"but returned_at is None; skipping grace check."
+                    )
+                else:
+                    delta = now - ensure_utc(returned_at)
+                    secs = delta.total_seconds()
+                    if 60 <= secs <= (Config.STAGE_2_GRACE_DAYS * 24 * 3600):
+                        if await safe_edit_member_roles(m, remove=(stage2_role,), role_label="Stage 2 role"):
+                            return False, True
+                    elif secs < 60:
+                        log.debug(
+                            f"Stage 2 grace kept for main={main_id} in {member.guild.name}: "
+                            f"{secs:.1f}s elapsed (< 60s buffer)."
+                        )
+            return False, False
+
+        if len(all_linked) == 1:
+            set_returned_now, cleared_returned = await _sync_member_stage(all_linked[0])
+        else:
+            outcomes = await asyncio.gather(*(_sync_member_stage(m) for m in all_linked))
+            set_returned_now = any(s for s, _c in outcomes)
+            cleared_returned = any(c for _s, c in outcomes)
 
         if set_returned_now:
             await self.db.activity.set_returned_at(main_id, member.guild.id, now)
@@ -132,10 +150,24 @@ class InactivityService:
             )
             return
 
-        for m in eligible:
+        if len(eligible) == 1:
+            m = eligible[0]
             if await safe_edit_member_roles(m, add=(role,), role_label="Basic Member role"):
                 log.info(f"Awarded Basic Member role to {m.display_name} ({m.id}) - Qualified: {int(qual_mins)} mins")
                 await self.db.history.log_role(main_id, member.guild.id, role.name, action="ADDED")
+        else:
+            async def _award_one(target: discord.Member) -> bool:
+                if await safe_edit_member_roles(target, add=(role,), role_label="Basic Member role"):
+                    log.info(
+                        f"Awarded Basic Member role to {target.display_name} ({target.id}) - Qualified: {int(qual_mins)} mins"
+                    )
+                    return True
+                return False
+
+            awarded_flags = await asyncio.gather(*(_award_one(m) for m in eligible))
+            added_count = sum(1 for ok in awarded_flags if ok)
+            if added_count:
+                await self.db.history.log_roles_batch([(main_id, member.guild.id, role.name, "ADDED")] * added_count)
 
     async def run_inactivity_check(self, guilds) -> None:
         now = utc_now()
@@ -154,7 +186,12 @@ class InactivityService:
             return
         self._warned_missing_stage1.discard(guild.id)
 
-        data = await self.db.activity.get_inactive_users(guild.id, Config.STAGE_1_DAYS)
+        active_main_ids = list({Config.get_main_id(m.id) for m in guild.members if not m.bot})
+        if not active_main_ids:
+            return
+        data = await self.db.activity.get_inactive_users(
+            guild.id, Config.STAGE_1_DAYS, user_ids=active_main_ids
+        )
         sem = asyncio.Semaphore(3)
         uids_to_clear: set[int] = set()
         member_ops: list[tuple[int, dict, discord.Member]] = []

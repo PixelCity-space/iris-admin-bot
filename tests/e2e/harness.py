@@ -29,7 +29,6 @@ def apply_default_test_config(monkeypatch, guild: FakeGuild) -> dict[str, Any]:
     guild.me = guild.add_member(9999, "Iris", bot=True, roles=[guild.default_role, r_bot_top])
 
     monkeypatch.setattr(Config, "GUILD_ID", guild.id)
-    monkeypatch.setattr(Config, "ADMIN_CHANNEL_ID", ch_admin.id)
     monkeypatch.setattr(Config, "AFK_CHANNEL_ID", ch_afk.id)
     monkeypatch.setattr(Config, "EXCLUDED_CHANNELS", [ch_excluded.id])
     monkeypatch.setattr(Config, "STAGE_1_ROLE_ID", r_s1.id)

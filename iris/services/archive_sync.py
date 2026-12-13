@@ -1,5 +1,6 @@
 """Historical Discord channel message backfill state machine and record helper."""
 
+import asyncpg
 import discord
 
 from iris.config import Config, log
@@ -81,13 +82,15 @@ class HistoricalArchiveSync:
         batch = sync_cfg.get("batch_size", 100)
         fetch_limit = min(100, batch) if batch > 0 else 100
 
-        channel_to_sync, sync_state = await self._pick_next_channel()
-        if not channel_to_sync or sync_state is None:
-            return 60.0
-
-        oldest_msg_id = sync_state["oldest_message_id"]
-        before_obj = discord.Object(id=oldest_msg_id) if oldest_msg_id else None
+        channel_to_sync = None
+        oldest_msg_id: int | None = None
         try:
+            channel_to_sync, sync_state = await self._pick_next_channel()
+            if not channel_to_sync or sync_state is None:
+                return 60.0
+
+            oldest_msg_id = sync_state["oldest_message_id"]
+            before_obj = discord.Object(id=oldest_msg_id) if oldest_msg_id else None
             messages = [m async for m in channel_to_sync.history(limit=fetch_limit, before=before_obj)]
             if not messages:
                 await self._save_sync_state(
@@ -112,6 +115,9 @@ class HistoricalArchiveSync:
                     f"Historical archive sync: Saved {len(records)}/{len(messages)} messages from #{channel_to_sync.name}..."
                 )
         except discord.Forbidden:
+            if channel_to_sync is None:
+                log.warning("Forbidden during historical archive sync channel selection.")
+                return float(delay)
             log.warning(
                 f"Forbidden: Missing read_message_history in #{channel_to_sync.name} ({channel_to_sync.id}); "
                 f"marking historical archive sync complete for this channel."
@@ -129,7 +135,8 @@ class HistoricalArchiveSync:
                     f"{type(state_err).__name__}: {state_err}",
                     exc_info=True,
                 )
-        except Exception as e:
-            log.error(f"Error during historical sync for {channel_to_sync.name}: {e}", exc_info=True)
+        except (asyncpg.PostgresError, discord.HTTPException, OSError, TimeoutError, RuntimeError) as e:
+            ch_label = getattr(channel_to_sync, "name", "channel_selection")
+            log.error(f"Error during historical sync for {ch_label}: {e}", exc_info=True)
         return float(delay)
 

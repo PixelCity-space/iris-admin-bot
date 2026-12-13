@@ -47,7 +47,6 @@ class Config:
     ROLE_SYNC: dict[str, Any]
 
     GUILD_ID: int
-    ADMIN_CHANNEL_ID: int
     AFK_CHANNEL_ID: int
     EXCLUDED_CHANNELS: frozenset[int]
 
@@ -167,7 +166,6 @@ class Config:
 
         channels = cls._require_type(bot_cfg.get("channels", {}), dict, "config/bot.json:channels")
         cls.GUILD_ID = channels.get("guild_id", 0)
-        cls.ADMIN_CHANNEL_ID = channels.get("admin_id", 0)
         cls.AFK_CHANNEL_ID = channels.get("afk_id", 0)
         cls.EXCLUDED_CHANNELS = frozenset(channels.get("excluded", []))
 
@@ -183,11 +181,11 @@ class Config:
         cls.PRESENCE_ROTATION = cls._require_type(
             ui.get("presence_rotation", ["stats", "sassy"]), list, "config/bot.json:ui.presence_rotation"
         )
-        cls.COLOR_PRIMARY = parse_color(ui.get("color_primary"), 0x3498DB)
-        cls.COLOR_SUCCESS = parse_color(ui.get("color_success"), 0x2ECC71)
-        cls.COLOR_WARNING = parse_color(ui.get("color_warning"), 0xFEE75C)
-        cls.COLOR_DANGER = parse_color(ui.get("color_danger"), 0xED4245)
-        cls.COLOR_ACCENT = parse_color(ui.get("color_accent"), 0xEB459E)
+        cls.COLOR_PRIMARY = parse_color(ui.get("color_primary"), 0x3498DB, strict=True)
+        cls.COLOR_SUCCESS = parse_color(ui.get("color_success"), 0x2ECC71, strict=True)
+        cls.COLOR_WARNING = parse_color(ui.get("color_warning"), 0xFEE75C, strict=True)
+        cls.COLOR_DANGER = parse_color(ui.get("color_danger"), 0xED4245, strict=True)
+        cls.COLOR_ACCENT = parse_color(ui.get("color_accent"), 0xEB459E, strict=True)
         cls.DEFAULT_STREAM_NAME = ui.get("default_stream_name", "Screen")
 
         media = cls._require_type(bot_cfg.get("media", {}), dict, "config/bot.json:media")
@@ -248,14 +246,42 @@ class Config:
         cls._load_all()
 
     @classmethod
+    def _snapshot_domain_attrs(cls) -> dict[str, Any]:
+        keys = (
+            "STAGE_1_ROLE_ID", "STAGE_2_ROLE_ID", "BASIC_MEMBER_ROLE_ID",
+            "BASIC_MEMBER_EXCLUDED_ROLES", "ELITE_EXCLUDE_ROLE_ID", "ROLE_SYNC",
+            "GUILD_ID", "AFK_CHANNEL_ID", "EXCLUDED_CHANNELS",
+            "PREFIX", "SUFFIX", "LEADERBOARD_LIMIT", "REPORT_LOG_LIMIT",
+            "DEFAULT_GAMES", "LANGUAGE", "GAME_ROLE_PREFIX",
+            "PRESENCE_ROTATION_MINUTES", "PRESENCE_ROTATION",
+            "COLOR_PRIMARY", "COLOR_SUCCESS", "COLOR_WARNING", "COLOR_DANGER", "COLOR_ACCENT",
+            "DEFAULT_STREAM_NAME", "MEDIA_PATTERNS", "USER_MAPPING", "MAIN_TO_ALTS",
+            "_main_to_alts_src", "STAGE_1_DAYS", "STAGE_2_GRACE_DAYS",
+            "INACTIVE_GAME_DAYS", "SOCIAL_STATS_DAYS", "CHECK_INTERVAL_HOURS",
+            "ELITE_WIN_THRESHOLD", "VARIETY_MIN_MINUTES", "BASIC_MEMBER_THRESHOLD_MINS",
+            "POINTS_MESSAGE_BASE", "POINTS_MESSAGE_SCALE", "POINTS_MESSAGE_MAX",
+            "MESSAGE_DUPLICATE_WINDOW_SECONDS", "POINTS_REACTION", "REACTION_COOLDOWN_SECONDS",
+            "POINTS_VOICE", "POINTS_STREAM_BONUS", "POINTS_VIDEO_BONUS", "POINTS_MEDIA_BONUS",
+            "ELITE_ROLES", "WELCOME", "LEAVE", "BOOST", "REACTION_ROLES", "LOGGING", "EMOJIS",
+        )
+        return {k: getattr(cls, k) for k in keys if hasattr(cls, k)}
+
+    @classmethod
     def reload(cls) -> bool:
-        """Reload all domain settings from config/*.json."""
+        """Atomically reload and validate all domain settings from config/*.json."""
+        snapshot = cls._snapshot_domain_attrs()
         try:
             cls._load_all()
+            if cls.TOKEN and cls.DATABASE_URL:
+                val_error = cls.validate()
+                if val_error:
+                    raise ValueError(f"Config validation failed during reload: {val_error}")
             return True
         except Exception as e:
-            log.error(f"Error reloading configs: {e}", exc_info=True)
-            return False
+            for k, v in snapshot.items():
+                setattr(cls, k, v)
+            log.error(f"Error reloading configs (rolled back to previous state): {e}", exc_info=True)
+            raise
 
     @classmethod
     def _rebuild_main_to_alts(cls) -> None:
@@ -272,6 +298,25 @@ class Config:
     def get_main_id(cls, user_id: int) -> int:
         """Resolve an alt account ID to its main user ID (or return user_id)."""
         return cls.USER_MAPPING.get(user_id, user_id)
+
+    @classmethod
+    def is_channel_excluded(cls, channel_or_id: Any, guild: Any = None) -> bool:
+        """Return True if a channel, its parent channel (for threads), or its ID is excluded."""
+        if channel_or_id is None:
+            return False
+        if isinstance(channel_or_id, int):
+            if channel_or_id in cls.EXCLUDED_CHANNELS:
+                return True
+            if guild is not None:
+                getter = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
+                resolved = getter(channel_or_id) if getter else None
+                if resolved is not None:
+                    return getattr(resolved, "parent_id", None) in cls.EXCLUDED_CHANNELS
+            return False
+
+        if getattr(channel_or_id, "id", None) in cls.EXCLUDED_CHANNELS:
+            return True
+        return getattr(channel_or_id, "parent_id", None) in cls.EXCLUDED_CHANNELS
 
     @classmethod
     def get_linked_user_ids(cls, user_id: int) -> tuple[int, ...]:

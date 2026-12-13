@@ -56,6 +56,7 @@ def build_categories(
 
 _WEEKLY_STATS_CACHE_TTL_SECONDS = 30.0
 _WEEKLY_STATS_CACHE_MAX = 16
+_USER_WEEKLY_CACHE_MAX = 128
 
 
 class ElitesService:
@@ -64,6 +65,9 @@ class ElitesService:
     def __init__(self, db):
         self.db = db
         self._weekly_stats_cache: OrderedDict[tuple[int, datetime.date, datetime.date, int], tuple[float, dict]] = OrderedDict()
+        self._user_weekly_cache: OrderedDict[
+            tuple[int, int, datetime.date, datetime.date, int], tuple[float, dict, int]
+        ] = OrderedDict()
 
     async def _get_weekly_elite_stats_cached(
         self, guild_id: int, start_date: datetime.date, today: datetime.date
@@ -84,6 +88,30 @@ class ElitesService:
         while len(self._weekly_stats_cache) > _WEEKLY_STATS_CACHE_MAX:
             self._weekly_stats_cache.popitem(last=False)
         return stats
+
+    async def _get_user_weekly_and_wins_cached(
+        self, guild_id: int, main_id: int, start_date: datetime.date, today: datetime.date
+    ) -> tuple[dict, int]:
+        epoch = self.db.get_activity_epoch(guild_id)
+        key = (guild_id, main_id, start_date, today, epoch)
+        entry = self._user_weekly_cache.get(key)
+        if entry is not None:
+            ts, cached_user_stats, cached_wins = entry
+            if (time.monotonic() - ts) < _WEEKLY_STATS_CACHE_TTL_SECONDS:
+                self._user_weekly_cache.move_to_end(key)
+                return dict(cached_user_stats), cached_wins
+            self._user_weekly_cache.pop(key, None)
+
+        user_stats, wins_map = await asyncio.gather(
+            self.db.elites.get_user_weekly_elite_stats(main_id, guild_id, start_date, today),
+            self.db.elites.get_elite_wins(main_id, guild_id),
+        )
+        own_wins = sum(wins_map.values()) if wins_map else 0
+        self._user_weekly_cache[key] = (time.monotonic(), dict(user_stats), own_wins)
+        self._user_weekly_cache.move_to_end(key)
+        while len(self._user_weekly_cache) > _USER_WEEKLY_CACHE_MAX:
+            self._user_weekly_cache.popitem(last=False)
+        return user_stats, own_wins
 
     async def run_weekly_elites(
         self,
@@ -152,10 +180,16 @@ class ElitesService:
         win_records = [(uid, guild.id, cat_id, today) for cat_id, uid, _rid in winners]
         unique_winner_uids = list({uid for _cat_id, uid, _rid in winners})
 
-        await self.db.elites.log_elite_wins_batch(win_records)
-        wins_totals = await self.db.elites.get_elite_wins_for_users(unique_winner_uids, guild.id)
+        # Compute cumulative totals BEFORE persisting wins, so role grants execute first.
+        # If role assignment raises on Discord HTTP error, win_date isn't locked for the week.
+        wins_before = await self.db.elites.get_elite_wins_for_users(unique_winner_uids, guild.id)
+        new_win_counts: dict[int, int] = {}
+        for _cat_id, uid, _rid in winners:
+            new_win_counts[uid] = new_win_counts.get(uid, 0) + 1
+        wins_totals = {uid: wins_before.get(uid, 0) + new_win_counts[uid] for uid in unique_winner_uids}
 
         role_adds = []
+        hof_candidates: list[tuple[int, discord.Member, int]] = []
         for _cat_id, uid, role_id in winners:
             member = guild.get_member(uid)
             role = guild.get_role(role_id) if role_id else None
@@ -181,13 +215,19 @@ class ElitesService:
                                 f"role unavailable in {guild.name}."
                             )
                     elif hof_role not in member.roles:
+                        idx = len(role_adds)
                         role_adds.append(
                             safe_edit_member_roles(member, add=(hof_role,), role_label="GOAT role", raise_on_http=True)
                         )
-                        log.info(f"Granted GOAT / Hall of Fame role to {member.display_name} ({total_wins} wins)")
+                        hof_candidates.append((idx, member, total_wins))
 
         if role_adds:
-            await asyncio.gather(*role_adds)
+            outcomes = await asyncio.gather(*role_adds)
+            for idx, member, total_wins in hof_candidates:
+                if outcomes[idx]:
+                    log.info(f"Granted GOAT / Hall of Fame role to {member.display_name} ({total_wins} wins)")
+
+        await self.db.elites.log_elite_wins_batch(win_records)
 
         log.info(f"Weekly Elite silent update complete for {guild.name}: {len(winners)} category winners recorded.")
 
@@ -202,10 +242,9 @@ class ElitesService:
         today = now_utc.date()
         main_id = Config.get_main_id(user_id)
 
-        stats, user_stats, wins_map = await asyncio.gather(
+        stats, (user_stats, own_wins) = await asyncio.gather(
             self._get_weekly_elite_stats_cached(guild.id, start_date, today),
-            self.db.elites.get_user_weekly_elite_stats(main_id, guild.id, start_date, today),
-            self.db.elites.get_elite_wins(main_id, guild.id),
+            self._get_user_weekly_and_wins_cached(guild.id, main_id, start_date, today),
         )
         elite_data: dict[str, tuple[int, float | int, str]] = {}
         runner_ups: dict[str, tuple[int, float | int]] = {}
@@ -229,7 +268,6 @@ class ElitesService:
                 if len(top_two) > 1:
                     runner_ups[cat_id] = top_two[1]
 
-        own_wins = sum(wins_map.values()) if wins_map else 0
         return elite_data, user_stats, own_wins, runner_ups, role_ids
 
     async def get_hall_of_fame_ranking(self, guild: discord.Guild, limit: int = 10):

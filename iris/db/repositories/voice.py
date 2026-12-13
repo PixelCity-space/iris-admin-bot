@@ -103,7 +103,9 @@ class VoiceRepository(BaseRepository):
 
             start = ensure_utc(sess_row["joined_at"])
             if start is None:
-                return 0.0
+                raise ValueError(
+                    f"Corrupt active_voice_sessions row for user={user_id}, guild={guild_id}: joined_at must not be None"
+                )
             mins = (now - start).total_seconds() / 60
             if mins <= 0:
                 return 0.0

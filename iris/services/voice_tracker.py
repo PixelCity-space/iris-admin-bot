@@ -36,7 +36,10 @@ class VoiceTracker:
             (
                 acc.voice.channel
                 for acc in linked_accounts
-                if acc.voice and acc.voice.channel and acc.voice.channel.id != Config.AFK_CHANNEL_ID
+                if acc.voice
+                and acc.voice.channel
+                and acc.voice.channel.id != Config.AFK_CHANNEL_ID
+                and acc.voice.channel != getattr(acc.guild, "afk_channel", None)
             ),
             fallback,
         )
@@ -195,7 +198,9 @@ class VoiceTracker:
                     sess = db_sessions[session_key]
                     started_at = ensure_utc(sess["joined_at"])
                     if started_at is None:
-                        continue
+                        raise ValueError(
+                            f"Corrupt active_voice_sessions row for {session_key}: joined_at must not be None"
+                        )
                     self.active_sessions[session_key] = VoiceSession(
                         started_at=started_at,
                         multiplier=tier,
@@ -207,6 +212,7 @@ class VoiceTracker:
                     voice_channel = m.voice.channel if m.voice else None
                     active_channel = self._get_active_voice_channel(linked_accounts, voice_channel)
                     if active_channel is None:
+                        log.debug(f"Skipped startup voice recovery for {session_key}: no active non-AFK channel.")
                         continue
                     self.active_sessions[session_key] = VoiceSession(
                         started_at=now,
@@ -225,6 +231,7 @@ class VoiceTracker:
                     other.voice
                     and other.voice.channel
                     and other.voice.channel.id != Config.AFK_CHANNEL_ID
+                    and other.voice.channel != guild.afk_channel
                     for other in linked_accounts
                 )
                 if not is_someone_still_in:
@@ -236,7 +243,7 @@ class VoiceTracker:
                             self.finalize_session(
                                 main_id,
                                 guild,
-                                0,
+                                sess_data.get("channel_id") or 0,
                                 now,
                                 sess_data["multiplier"],
                                 bool(sess_data["is_streaming"]),
@@ -245,6 +252,29 @@ class VoiceTracker:
                             )
                         )
                     )
+
+        # Finalize any orphaned DB sessions for this guild whose members left while the bot was offline.
+        for session_key in list(db_sessions.keys()):
+            gid, main_id = session_key
+            if gid != guild.id or session_key in handled_keys:
+                continue
+            handled_keys.add(session_key)
+            sess_data = db_sessions.pop(session_key)
+            prev = self.active_sessions.pop(session_key, None)
+            pending_coros.append(
+                _run_guarded(
+                    self.finalize_session(
+                        main_id,
+                        guild,
+                        sess_data.get("channel_id") or 0,
+                        now,
+                        sess_data["multiplier"],
+                        bool(sess_data["is_streaming"]),
+                        sess_data.get("stream_name"),
+                        prev.is_qualified if prev else bool(sess_data["is_qualified"]),
+                    )
+                )
+            )
 
         if sessions_to_start:
             pending_coros.append(self.db.voice.start_voice_sessions_batch(sessions_to_start))
@@ -393,6 +423,11 @@ class VoiceTracker:
             )
             await self.db.activity.update_activity(main_id, guild.id)
             await self.inactivity.update_stage_roles(member, main_id)
+        elif after.channel is not None:
+            log.debug(
+                f"Voice state inactive for main={main_id} in {guild.name} "
+                f"(channel={after.channel.id}, deaf={after.self_deaf or after.deaf})."
+            )
 
         affected_channels = []
         if before.channel:

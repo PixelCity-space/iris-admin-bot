@@ -102,8 +102,10 @@ class NotificationService:
             await cls._send_image_card(
                 channel, member, config, boost_count, boost_tier, member_count=member_count, session=session
             )
-        else:
+        elif mode == "embed":
             await cls._send_embed(channel, member, config, boost_count, boost_tier, member_count=member_count)
+        else:
+            raise ValueError(f"Unsupported notification mode: {mode!r} (expected 'image' or 'embed')")
 
     @classmethod
     async def _send_image_card(
@@ -136,7 +138,7 @@ class NotificationService:
             file = discord.File(fp=image_buffer, filename="notification.png")
             await channel.send(content=greeting or None, file=file)
             log.info(f"Sent image notification for {member.display_name} ({member.id}) to #{getattr(channel, 'name', channel.id)}.")
-        except Exception as e:
+        except (aiohttp.ClientError, discord.HTTPException, OSError, TimeoutError) as e:
             log.error(
                 f"Failed to send image card for member={member.id} in guild={member.guild.id} "
                 f"channel={getattr(channel, 'id', channel)}: {type(e).__name__}: {e}",
@@ -230,7 +232,7 @@ class NotificationService:
             else:
                 await channel.send(content=greeting or None, embed=embed)
             log.info(f"Sent embed notification for {member.display_name} ({member.id}) to #{getattr(channel, 'name', channel.id)}.")
-        except Exception as e:
+        except (aiohttp.ClientError, discord.HTTPException, OSError, TimeoutError) as e:
             log.error(
                 f"Failed to send notification embed for member={member.id} in guild={member.guild.id} "
                 f"channel={getattr(channel, 'id', channel)}: {type(e).__name__}: {e}",

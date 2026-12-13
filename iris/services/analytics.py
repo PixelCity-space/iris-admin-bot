@@ -50,9 +50,12 @@ class AnalyticsService:
 
     @staticmethod
     def parse_timeframe(timeframe: str) -> tuple[int | None, str]:
-        days = int(timeframe) if timeframe != "alltime" else None
-        tf_name = timeframe if timeframe == "alltime" else f"{timeframe}d"
-        return days, tf_name
+        if timeframe == "alltime":
+            return None, "alltime"
+        days = int(timeframe)
+        if days <= 0:
+            raise ValueError(f"Analytics timeframe days must be positive, got {timeframe!r}")
+        return days, f"{days}d"
 
     async def get_analysis_chart(
         self,

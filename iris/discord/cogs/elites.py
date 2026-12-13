@@ -4,7 +4,7 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, Messages, get_feedback, log
-from iris.discord.base import IrisCog, send_interaction_error
+from iris.discord.base import TRANSIENT_TASK_ERRORS, log_task_error, send_interaction_error
 from iris.discord.role_provisioning import sync_elite_roles
 from iris.services.elites import ElitesService
 from iris.ui.spotlight import (
@@ -16,11 +16,11 @@ from iris.ui.spotlight import (
 from iris.utils import utc_now
 
 
-class ElitesCog(IrisCog):
+class ElitesCog(commands.Cog):
     def __init__(self, bot):
+        self.bot = bot
         self.db = bot.db
         self.service = ElitesService(bot.db)
-        super().__init__(bot)
 
     async def cog_load(self) -> None:
         if not self.weekly_elites_task.is_running():
@@ -43,8 +43,12 @@ class ElitesCog(IrisCog):
         for guild in self.bot.guilds:
             try:
                 await self.service.run_weekly_elites(guild, now=now)
-            except Exception as e:
+            except TRANSIENT_TASK_ERRORS as e:
                 log.error(f"Error in weekly_elites_task for {guild.name}: {e}", exc_info=True)
+
+    @weekly_elites_task.error
+    async def on_weekly_elites_error(self, error: BaseException) -> None:
+        log_task_error("weekly_elites_task", error)
 
     @weekly_elites_task.before_loop
     async def before_weekly_elites_task(self):
@@ -77,10 +81,16 @@ class ElitesCog(IrisCog):
         )
 
     @discord.app_commands.command(name="elites", description=Messages.CMD_ELITES_DESC)
+    @discord.app_commands.guild_only()
     @discord.app_commands.checks.cooldown(1, 10.0, key=lambda i: (i.guild_id, i.user.id))
     async def elites(self, interaction: discord.Interaction):
         guild = interaction.guild
         if guild is None:
+            await send_interaction_error(
+                interaction,
+                get_feedback("ERR_GENERIC", e="This command can only be used in a server."),
+                context="/elites (DM)",
+            )
             return
         await interaction.response.defer(ephemeral=True)
         try:
@@ -99,12 +109,17 @@ class ElitesCog(IrisCog):
     async def on_interaction(self, interaction: discord.Interaction):
         if interaction.type != discord.InteractionType.component:
             return
-        guild = interaction.guild
-        if guild is None:
-            return
         data = interaction.data
         custom_id = str(data.get("custom_id", "")) if data else ""
         if not custom_id.startswith("elites:"):
+            return
+        guild = interaction.guild
+        if guild is None:
+            await send_interaction_error(
+                interaction,
+                get_feedback("ERR_GENERIC", e="Guild context unavailable."),
+                context="elites component",
+            )
             return
 
         tab = custom_id.split(":", 1)[1]

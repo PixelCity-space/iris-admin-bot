@@ -23,13 +23,20 @@ from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
 from iris.discord.cogs.analytics import AnalyticsCog
+from iris.discord.cogs.presence import PresenceCog
 from iris.discord.cogs.stats import StatsCog
+from iris.discord.role_provisioning import sync_elite_roles
 from iris.discord.role_sync import safe_edit_member_roles
+from iris.rendering.cards import _load_font, hex_to_rgba
+from iris.rendering.charts import draw_peak_heatmap
+from iris.services.analytics import AnalyticsService
 from iris.services.exporter import ServerExporter
 from iris.services.notifications import NotificationService
+from iris.services.voice_tracker import VoiceTracker
 from iris.ui.icons import Icons
 from iris.ui.panels import build_reaction_role_panel_view
 from iris.ui.spotlight import ModernElitesView
+from iris.utils import ensure_utc, parse_color, to_naive_utc
 from tests.e2e.fakes import FakeInteraction, FakeMessage
 
 
@@ -550,6 +557,184 @@ def test_example_configs_load_validate_and_init_does_not_overwrite(tmp_path, mon
         Config.initialize()
         Icons.setup(Config)
         Messages.load_language(Config.LANGUAGE)
+
+
+async def test_logging_and_task_error_resilience(e2e_env, monkeypatch, caplog):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+
+    # 1. discord logger is attached to ActivityBot handlers at WARNING level.
+    discord_logger = logging.getLogger("discord")
+    assert discord_logger.level == logging.WARNING
+    assert len(discord_logger.handlers) > 0
+
+    # 2. HistoricalArchiveSync catches DB errors during _pick_next_channel instead of killing the task loop.
+    archive_cog = ArchiveCog(bot)
+
+    async def broken_states(_gid):
+        raise RuntimeError("transient sync state DB error")
+
+    monkeypatch.setattr(db.archive, "get_sync_states_for_guild", broken_states)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="ActivityBot"):
+        delay = await archive_cog.historical_sync.run_tick()
+    assert delay == 10.0
+    assert any("Error during historical sync for channel_selection" in r.message for r in caplog.records)
+
+    # 3. Missing button role warns in server logs instead of silently failing.
+    rr_cog = ReactionRolesCog(bot)
+    inter = FakeInteraction(
+        guild,
+        alice,
+        interaction_type=discord.InteractionType.component,
+        data={"custom_id": "rr_btn:999999"},
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        await rr_cog.on_interaction(inter)
+    assert any("target role 999999 not found" in r.message for r in caplog.records)
+    assert len(inter.replies) == 1
+
+    # 4. GameTracker._assign_game_role returns False when role edit fails (does not mark bot_assigned=True).
+    high_game_role = guild.add_role(6099, "WoW", position=100)
+    assert high_game_role.name == "WoW"
+    assigned = await bot.tracker._assign_game_role(alice, alice.id, "WoW", [alice])
+    assert assigned is False
+
+    # 5. hex_to_rgba warns on invalid non-6/8-char color strings as well.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        res = hex_to_rgba("#fff", default=(1, 2, 3, 255))
+    assert res == (1, 2, 3, 255)
+    assert any("Invalid hex color '#fff'" in r.message for r in caplog.records)
+
+
+def test_color_datetime_and_config_reload_fail_fast(tmp_path, monkeypatch):
+    # parse_color handles RGB ints without decimal->hex reinterpretation and rejects invalid strict inputs.
+    assert parse_color(0x3498DB, strict=True) == 0x3498DB
+    with pytest.raises(ValueError):
+        parse_color(0x1000000, strict=True)
+    with pytest.raises(ValueError):
+        parse_color("not-a-color", strict=True)
+
+    # Datetime helpers reject wrong types rather than passing them through untouched.
+    with pytest.raises(TypeError):
+        ensure_utc("2026-12-13")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        to_naive_utc(datetime.date(2026, 12, 13))  # type: ignore[arg-type]
+
+    # Empty role_sync or broken reaction role mappings are caught by Config.validate().
+    monkeypatch.setattr(Config, "TOKEN", "fake-token")
+    monkeypatch.setattr(Config, "DATABASE_URL", "postgresql://user:pass@localhost:5432/iris")
+    monkeypatch.setattr(Config, "GUILD_ID", 100)
+    monkeypatch.setattr(Config, "STAGE_1_ROLE_ID", 0)
+    monkeypatch.setattr(Config, "STAGE_2_ROLE_ID", 2)
+    monkeypatch.setattr(Config, "ROLE_SYNC", {"stage_1": {}})
+    assert Config.validate() is not None
+
+    monkeypatch.setattr(Config, "STAGE_1_ROLE_ID", 1)
+    monkeypatch.setattr(Config, "ROLE_SYNC", {})
+    monkeypatch.setattr(Config, "REACTION_ROLES", [{"identifier": "rr", "channel_id": 1001, "mode": "reactions", "mappings": "bad"}])
+    assert "mappings" in (Config.validate() or "")
+
+    # Config.reload() rolls back atomically when a file fails to parse.
+    orig_prefix = Config.PREFIX
+    (tmp_path / "bot.json").write_text("{broken json", encoding="utf-8")
+    monkeypatch.setattr(Config, "CONFIG_DIR", str(tmp_path))
+    with pytest.raises(json.JSONDecodeError):
+        Config.reload()
+    assert Config.PREFIX == orig_prefix
+
+
+async def test_query_cutoffs_rendering_and_notifications_fail_fast(e2e_env):
+    _bot, guild, db, _refs = e2e_env
+    alice = guild.add_member(111, "alice")
+
+    for bad_tf in ("0", "-7"):
+        with pytest.raises(ValueError):
+            AnalyticsService.parse_timeframe(bad_tf)
+    with pytest.raises(ValueError):
+        await db.analytics.get_peak_activity_raw(guild.id, days=0)
+    with pytest.raises(ValueError):
+        await db.activity.get_user_rank(alice.id, guild.id, days=0)
+    with pytest.raises(ValueError):
+        await db.activity.get_leaderboard_data(guild.id, limit=0)
+    with pytest.raises(ValueError):
+        await db.games.get_game_stats_report(guild.id, limit=0)
+    with pytest.raises(ValueError):
+        await ServerExporter(db).build_export(guild, days=0)
+    with pytest.raises(ValueError):
+        draw_peak_heatmap([(9, 12, 3)], "Title", "X", "Y", ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], "Cbar")
+    with pytest.raises(OSError):
+        _load_font("nonexistent_font_file_999.ttf", 14)
+    with pytest.raises(ValueError, match="Unsupported notification mode"):
+        await NotificationService.send_notification(alice, {"enabled": True, "channel_id": 1001, "mode": "sms"})
+
+
+async def test_presence_scope_voice_reconcile_and_elites_fail_fast(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    other_guild = SimpleNamespace(id=999, name="Other", members=[], afk_channel=None)
+    bot.guilds.insert(0, other_guild)  # Other guild is first in bot.guilds, Config.GUILD_ID is still guild.id!
+
+    day = datetime.date(2026, 12, 10)
+    await db.games.add_game_minutes(alice.id, guild.id, "WoW", 120.0)
+    monkeypatch.setattr(Config, "PRESENCE_ROTATION", ["games"])
+    pres_cog = PresenceCog(bot)
+    await pres_cog.presence_task.coro(pres_cog)
+    assert any("WoW" in act.name for act in bot.presence_history)
+
+    monkeypatch.setattr(Config, "PRESENCE_ROTATION", ["unknown_cat"])
+    pres_bad = PresenceCog(bot)
+    with pytest.raises(ValueError, match="Unknown presence rotation category"):
+        await pres_bad.presence_task.coro(pres_bad)
+
+    # Null role_id resolves via role_name, and failed elite role replacement does NOT delete existing DB role.
+    gamer_role = guild.add_role(6002, "Gamer", position=2)
+    resolved = ReactionRolesCog._resolve_mappings(guild, [{"role_id": None, "role_name": "Gamer"}])
+    assert resolved[0]["role_id"] == gamer_role.id
+
+    existing_spot = guild.add_role(6003, "SpotiViber", position=2)
+    await db.elites.upsert_elite_role_states_batch(guild.id, {"spotify": existing_spot.id})
+    monkeypatch.setattr(Config, "ELITE_ROLES", {"spotify": {"role_id": 69999, "name": "MissingTarget", "color": "0x1DB954"}})
+
+    async def no_create(**_kw):
+        raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "No manage_roles")
+
+    monkeypatch.setattr(guild, "create_role", no_create)
+    await sync_elite_roles(guild, db.elites)
+    assert guild.get_role(existing_spot.id) is not None
+
+    # Elites HTTP failure on role grant must NOT lock out today's weekly run date in DB.
+    monkeypatch.setattr(Config, "ELITE_ROLES", {"spotify": {"role_id": existing_spot.id, "name": "SpotiViber", "color": "0x1DB954"}})
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes) VALUES ($1, $2, 0, $3, 90)",
+            alice.id,
+            guild.id,
+            day,
+        )
+
+    async def http_boom(*_args, **_kwargs):
+        raise discord.HTTPException(SimpleNamespace(status=503, reason="Unavailable"), "unavailable")
+
+    monkeypatch.setattr(alice, "add_roles", http_boom)
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
+    with pytest.raises(discord.HTTPException):
+        await ElitesCog(bot).service.run_weekly_elites(guild, now=monday)
+    assert await db.elites.get_last_elites_run_date(guild.id) is None
+
+    # Voice reconcile preserves channel_id and cleans up departed member sessions.
+    t_old = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=20)
+    await db.voice.start_voice_session(999991, guild.id, refs["voice1"].id, t_old, 1.0, False, None, True)
+    vt = VoiceTracker(bot)
+    db_vs = await db.voice.get_active_voice_sessions()
+    await vt.reconcile_guild_on_ready(guild, [alice], db_vs, datetime.datetime.now(datetime.UTC))
+    assert (guild.id, 999991) not in await db.voice.get_active_voice_sessions()
+    async with db.pool.acquire() as conn:
+        vs_rows = await conn.fetch("SELECT channel_id FROM voice_sessions WHERE user_id = $1", 999991)
+    assert len(vs_rows) == 1 and vs_rows[0]["channel_id"] == refs["voice1"].id
+
 
 
 

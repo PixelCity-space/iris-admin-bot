@@ -89,12 +89,16 @@ class GameTracker:
             return False
         self._missing_role_warned.discard((member.guild.id, game))
 
+        assigned_any = False
         for target in members:
-            if role not in target.roles and await safe_edit_member_roles(target, add=(role,), role_label="game role"):
+            if role in target.roles:
+                assigned_any = True
+            elif await safe_edit_member_roles(target, add=(role,), role_label="game role"):
+                assigned_any = True
                 log.info(f"Assigned {game} to {target.name}")
                 if log_immediately:
                     await self.db.history.log_role(main_id, member.guild.id, game, action="ADDED")
-        return True
+        return assigned_any
 
     async def _stop_session(self, main_id: int, guild_id: int, game_name: str, is_spotify: bool = False) -> None:
         key = (main_id, guild_id, game_name)
@@ -124,10 +128,18 @@ class GameTracker:
         """Batch-reconcile all guild members' game sessions and roles on startup/reconnect."""
         now = utc_now()
         member_games: dict[int, tuple[discord.Member, int, set[str]]] = {}
+        current_game_keys: set[tuple[int, int, str]] = set()
+        current_spotify_keys: set[tuple[int, int, str]] = set()
         for m in human_members:
             if m.bot or not m.guild:
                 continue
-            member_games[m.id] = (m, Config.get_main_id(m.id), self._get_games(m))
+            main_id = Config.get_main_id(m.id)
+            games, has_spotify = self._extract_activities(m)
+            member_games[m.id] = (m, main_id, games)
+            for game in games:
+                current_game_keys.add((main_id, guild.id, game))
+            if has_spotify:
+                current_spotify_keys.add((main_id, guild.id, "Spotify"))
 
         stale_stops: list[tuple[int, int, str]] = []
         for key, players in list(self.active_players.items()):
@@ -142,22 +154,46 @@ class GameTracker:
                 self.active_players.pop(key, None)
                 stale_stops.append((main_id, gid, game))
 
-        if stale_stops:
-            ended = await self.db.games.end_game_sessions_batch(stale_stops)
+        stale_game_set = set(stale_stops)
+        stale_spotify: list[tuple[int, int, str]] = []
+        for key in list(self.active_sessions.keys()):
+            _mid, gid, name = key
+            if gid != guild.id:
+                continue
+            if name == "Spotify":
+                if key not in current_spotify_keys:
+                    stale_spotify.append(key)
+            elif key not in current_game_keys and not self.active_players.get(key) and key not in stale_game_set:
+                stale_stops.append(key)
+                stale_game_set.add(key)
+
+        stale_spotify_set = set(stale_spotify)
+        all_stale = stale_stops + stale_spotify
+        if all_stale:
+            ended = await self.db.games.end_game_sessions_batch(all_stale)
             minute_records: list[tuple[int, int, str, float]] = []
-            for key in stale_stops:
+            for key in all_stale:
                 start_time = ended.get(key)
                 if key in self.active_sessions:
                     start_time = self.active_sessions.pop(key)
                 if not start_time:
                     continue
                 duration = (now - ensure_utc(start_time)).total_seconds() / 60
-                if duration > 0.1:
+                if duration <= 0.1:
+                    continue
+                if key in stale_spotify_set:
+                    await self.db.activity.add_spotify_minutes(key[0], key[1], duration)
+                else:
                     minute_records.append((key[0], key[1], key[2], duration))
             if minute_records:
                 await self.db.games.add_game_minutes_batch(minute_records)
 
         sessions_to_start: list[tuple[int, int, str, datetime.datetime]] = []
+        for key in current_spotify_keys:
+            if key not in self.active_sessions:
+                self.active_sessions[key] = now
+                sessions_to_start.append((key[0], key[1], key[2], now))
+
         role_assignments: list[tuple[discord.Member, int, str]] = []
         for m, main_id, current_games in member_games.values():
             for game in current_games:
@@ -267,6 +303,9 @@ class GameTracker:
         async def _remove_one(uid: int, role_name: str) -> None:
             member = guild.get_member(uid)
             if not member:
+                log.debug(
+                    f"Skipping inactive game role '{role_name}' cleanup for departed/uncached user {uid} in {guild.name}."
+                )
                 return
             role = roles_by_name.get(role_name)
             if not role:

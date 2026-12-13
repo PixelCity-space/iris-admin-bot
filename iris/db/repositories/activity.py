@@ -337,19 +337,21 @@ class ActivityRepository(BaseRepository):
             compute_rank = include_rank and user_id not in excluded
             points_total = float(u_row["points_total"] or 0.0)
             summary_row = await conn.fetchrow("""
+                WITH recent_rx AS (
+                    SELECT emoji, target_user_id FROM reaction_history
+                    WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
+                )
                 SELECT
                     (
                         SELECT AVG(duration_minutes) FROM voice_sessions
                         WHERE user_id = $1 AND guild_id = $2
                     ) AS avg_voice,
                     (
-                        SELECT emoji FROM reaction_history
-                        WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
+                        SELECT emoji FROM recent_rx
                         GROUP BY emoji ORDER BY COUNT(*) DESC LIMIT 1
                     ) AS top_emoji,
                     (
-                        SELECT target_user_id FROM reaction_history
-                        WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
+                        SELECT target_user_id FROM recent_rx
                         GROUP BY target_user_id ORDER BY COUNT(*) DESC LIMIT 1
                     ) AS top_target,
                     CASE WHEN $4 THEN 1 + (
@@ -430,9 +432,11 @@ class ActivityRepository(BaseRepository):
         days: int | None = None,
         excluded_user_ids: list[int] | None = None,
     ):
+        if days is not None and days <= 0:
+            raise ValueError(f"days must be positive, got {days!r}")
         excluded = list(excluded_user_ids or [])
         async with self.pool.acquire() as conn:
-            if days:
+            if days is not None:
                 cutoff = utc_today() - datetime.timedelta(days=days)
                 return await conn.fetchval("""
                     WITH period_points AS (
@@ -473,9 +477,13 @@ class ActivityRepository(BaseRepository):
         limit: int = 20,
         excluded_user_ids: list[int] | None = None,
     ) -> dict[int, dict]:
+        if days is not None and days <= 0:
+            raise ValueError(f"days must be positive, got {days!r}")
+        if limit <= 0:
+            raise ValueError(f"limit must be positive, got {limit!r}")
         excluded = list(excluded_user_ids or [])
         async with self.pool.acquire() as conn:
-            if days:
+            if days is not None:
                 cutoff = utc_today() - datetime.timedelta(days=days)
                 rows = await conn.fetch("""
                     SELECT user_id, SUM(messages) as messages, SUM(reactions) as reactions,
@@ -497,6 +505,8 @@ class ActivityRepository(BaseRepository):
             return {r["user_id"]: dict(r) for r in rows}
 
     async def get_user_stats_for_period(self, user_id: int, guild_id: int, days: int) -> dict:
+        if days <= 0:
+            raise ValueError(f"days must be positive, got {days!r}")
         cutoff = utc_today() - datetime.timedelta(days=days)
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow("""
@@ -507,17 +517,32 @@ class ActivityRepository(BaseRepository):
                 FROM daily_stats
                 WHERE user_id = $1 AND guild_id = $2 AND date >= $3
             """, user_id, guild_id, cutoff)
-            if row and row["points"] is not None:
+            if row and any(v is not None for v in dict(row).values()):
                 return {k: (v or 0) for k, v in dict(row).items()}
             return {"messages": 0, "reactions": 0, "voice": 0, "points": 0, "stream": 0, "media": 0, "spotify": 0}
 
-    async def get_inactive_users(self, guild_id: int, days: int) -> dict[int, dict]:
+    async def get_inactive_users(
+        self,
+        guild_id: int,
+        days: int,
+        user_ids: list[int] | None = None,
+    ) -> dict[int, dict]:
+        if user_ids is not None and not user_ids:
+            return {}
         cutoff = to_naive_utc(utc_now() - datetime.timedelta(days=days))
         async with self.pool.acquire() as conn:
-            rows = await conn.fetch("""
-                SELECT user_id, last_active, returned_at FROM user_activity
-                WHERE guild_id = $1 AND (last_active < $2 OR returned_at IS NOT NULL)
-            """, guild_id, cutoff)
+            if user_ids is not None:
+                rows = await conn.fetch("""
+                    SELECT user_id, last_active, returned_at FROM user_activity
+                    WHERE guild_id = $1
+                      AND user_id = ANY($3::bigint[])
+                      AND (last_active < $2 OR returned_at IS NOT NULL)
+                """, guild_id, cutoff, list(user_ids))
+            else:
+                rows = await conn.fetch("""
+                    SELECT user_id, last_active, returned_at FROM user_activity
+                    WHERE guild_id = $1 AND (last_active < $2 OR returned_at IS NOT NULL)
+                """, guild_id, cutoff)
             return {r["user_id"]: dict(r) for r in rows}
 
     async def log_reaction_interaction(

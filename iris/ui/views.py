@@ -2,7 +2,6 @@ import discord
 
 from iris.config import Config, Messages
 from iris.ui.icons import Icons
-from iris.utils import utc_now
 
 
 class ModernLeaderboardView(discord.ui.LayoutView):
@@ -114,8 +113,7 @@ class ModernProfileView(discord.ui.LayoutView):
 
         container_items.append(discord.ui.TextDisplay(Messages.SECTION_ACTIVITY + "\n" + stats_text))
 
-        last_active = profile.last_active or utc_now()
-        last_active_str = last_active.strftime("%Y-%m-%d %H:%M")
+        last_active_str = profile.last_active.strftime("%Y-%m-%d %H:%M") if profile.last_active else "—"
         timing_text = (
             Messages.STAT_LAST_ACTIVE.format(time=last_active_str)
             + "\n"

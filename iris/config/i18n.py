@@ -19,7 +19,6 @@ _FEEDBACK_ICONS: dict[str, str] = {
     "RR_ERROR_GENERIC": "ERROR",
     "ERR_NO_DATA": "WARNING",
     "ERR_NO_DATA_PERIOD": "WARNING",
-    "ERR_ADMIN_ONLY": "WARNING",
     "LB_EMPTY": "WARNING",
     "ERR_COOLDOWN": "COOLDOWN",
     "CMD_CLEAR_DONE": "SUCCESS",
@@ -47,7 +46,9 @@ def _resolve_feedback_icon(key: str) -> str:
     ref = _FEEDBACK_ICONS.get(key)
     if not ref:
         return ""
-    if ref.isascii() and hasattr(Icons, ref):
+    if ref.isascii():
+        if not hasattr(Icons, ref):
+            raise KeyError(f"Unknown Icons attribute {ref!r} referenced by feedback key {key!r}")
         return str(getattr(Icons, ref))
     return ref
 

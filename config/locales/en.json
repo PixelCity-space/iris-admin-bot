@@ -28,7 +28,6 @@
     "STAT_SPOTIFY": "**Spotify:** `{spotify}` min",
     "ERR_NO_DATA": "No data found for you yet. Try sending some messages first!",
     "ERR_NO_DATA_PERIOD": "Unfortunately, no data was recorded for you during this period.",
-    "ERR_ADMIN_ONLY": "This command can only be used in the admin channel (<#{id}>)!",
     "PRESENCE_WATCHING": "PixelCity",
     "PRESENCE_WATCHING_PLAYERS": "{count} in-game",
     "PRESENCE_LISTENING_VOICE": "the late-night voice chat",

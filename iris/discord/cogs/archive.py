@@ -7,6 +7,7 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, log
+from iris.discord.base import TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error
 from iris.discord.checks import is_loggable_author_id, is_loggable_user
 from iris.services.archive_sync import HistoricalArchiveSync, build_archive_record
 
@@ -25,7 +26,7 @@ class ArchiveCog(commands.Cog):
         self._pending_messages: list[tuple] = []
         self._flush_lock = asyncio.Lock()
         self._flush_task: asyncio.Task | None = None
-        self._inflight_edits: dict[tuple[int, str], asyncio.Future[dict | None]] = {}
+        self._inflight_edits: dict[tuple[int, str], asyncio.Future[tuple[bool, dict | None]]] = {}
         self._recent_edit_snapshots: OrderedDict[tuple[int, str], dict | None] = OrderedDict()
 
     async def cog_load(self) -> None:
@@ -68,7 +69,7 @@ class ArchiveCog(commands.Cog):
             try:
                 await self.db.archive.insert_messages_batch(batch)
                 log.debug(f"Flushed {len(batch)} archived messages to DB.")
-            except Exception as e:
+            except TRANSIENT_DB_ERRORS as e:
                 restored = batch + self._pending_messages
                 if len(restored) > _MAX_PENDING_ARCHIVE_MESSAGES:
                     dropped = len(restored) - _MAX_PENDING_ARCHIVE_MESSAGES
@@ -81,8 +82,15 @@ class ArchiveCog(commands.Cog):
 
     @tasks.loop(seconds=2.0)
     async def flush_archive_loop(self):
-        if self._pending_messages:
-            await self.flush_pending_messages()
+        try:
+            if self._pending_messages:
+                await self.flush_pending_messages()
+        except TRANSIENT_TASK_ERRORS as e:
+            log.error(f"Error in flush_archive_loop: {e}", exc_info=True)
+
+    @flush_archive_loop.error
+    async def on_flush_archive_error(self, error: BaseException) -> None:
+        log_task_error("flush_archive_loop", error)
 
     @tasks.loop(hours=24)
     async def prune_archive_loop(self):
@@ -95,8 +103,12 @@ class ArchiveCog(commands.Cog):
             count = await self.db.archive.prune_database(retention if retention > 0 else None)
             if count > 0:
                 log.info(f"Message archive pruned {count} old messages.")
-        except Exception as e:
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in prune_archive_loop: {e}", exc_info=True)
+
+    @prune_archive_loop.error
+    async def on_prune_archive_error(self, error: BaseException) -> None:
+        log_task_error("prune_archive_loop", error)
 
     @prune_archive_loop.before_loop
     async def before_prune(self):
@@ -112,6 +124,10 @@ class ArchiveCog(commands.Cog):
     async def historical_sync_loop(self):
         next_interval = await self.historical_sync.run_tick()
         self._set_historical_sync_interval(next_interval)
+
+    @historical_sync_loop.error
+    async def on_historical_sync_error(self, error: BaseException) -> None:
+        log_task_error("historical_sync_loop", error)
 
     @historical_sync_loop.before_loop
     async def before_historical_sync(self):
@@ -153,7 +169,7 @@ class ArchiveCog(commands.Cog):
         key = (message_id, after_content)
         inflight = self._inflight_edits.get(key)
         if inflight is not None:
-            return True, await asyncio.shield(inflight)
+            return await asyncio.shield(inflight)
         if key in self._recent_edit_snapshots:
             return True, self._recent_edit_snapshots[key]
         return False, None
@@ -181,7 +197,7 @@ class ArchiveCog(commands.Cog):
 
         key = (payload.message_id, after_content)
         loop = asyncio.get_running_loop()
-        fut: asyncio.Future[dict | None] = loop.create_future()
+        fut: asyncio.Future[tuple[bool, dict | None]] = loop.create_future()
         self._inflight_edits[key] = fut
         try:
             if any(rec[0] == payload.message_id for rec in self._pending_messages):
@@ -193,14 +209,14 @@ class ArchiveCog(commands.Cog):
             )
             self._store_edit_snapshot(payload.message_id, after_content, archive_msg)
             if not fut.done():
-                fut.set_result(archive_msg)
+                fut.set_result((True, archive_msg))
         except Exception as e:
             log.error(
                 f"Error updating archived message {payload.message_id} on edit: {e}",
                 exc_info=True,
             )
             if not fut.done():
-                fut.set_result(None)
+                fut.set_result((False, None))
         finally:
             self._inflight_edits.pop(key, None)
 

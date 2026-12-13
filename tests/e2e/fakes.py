@@ -396,6 +396,9 @@ class FakeGuild:
     def get_channel(self, channel_id: int) -> FakeChannel | None:
         return next((c for c in self.channels if c.id == channel_id), None)
 
+    def get_channel_or_thread(self, channel_id: int) -> FakeChannel | None:
+        return self.get_channel(channel_id)
+
     def get_member(self, user_id: int) -> FakeMember | None:
         return next((m for m in self.members if m.id == user_id), None)
 
@@ -570,6 +573,13 @@ class FakeBot:
             m = g.get_member(user_id)
             if m:
                 return m
+        return None
+
+    def get_emoji(self, emoji_id: int) -> Any | None:
+        for g in self.guilds:
+            em = next((e for e in getattr(g, "emojis", ()) if getattr(e, "id", None) == emoji_id), None)
+            if em is not None:
+                return em
         return None
 
     def get_cog(self, name: str) -> commands.Cog | None:

@@ -474,8 +474,76 @@ async def test_voice_finalize_skips_extra_get_user_data_and_elites_cache_invalid
     await cog.service.get_weekly_standings_data(guild, bob.id, now=t0)
     assert elite_calls["count"] == 1
 
+    # Repeat call for Alice within same epoch reuses cached user weekly stats + wins too.
+    user_calls = {"count": 0}
+    orig_user_weekly = db.elites.get_user_weekly_elite_stats
+
+    async def spy_user_weekly(*args, **kwargs):
+        user_calls["count"] += 1
+        return await orig_user_weekly(*args, **kwargs)
+
+    monkeypatch.setattr(db.elites, "get_user_weekly_elite_stats", spy_user_weekly)
+    await cog.service.get_weekly_standings_data(guild, alice.id, now=t0)
+    assert user_calls["count"] == 0
+
     await db.games.add_game_minutes(alice.id, guild.id, "WoW", 30.0)
     await cog.service.get_weekly_standings_data(guild, alice.id, now=t0)
     assert elite_calls["count"] == 2
+    assert user_calls["count"] == 1
+
+
+async def test_games_end_batch_me_selective_flush_and_inactivity_skips_departed(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    bob = guild.add_member(222, "bob")
+
+    # 1. Batch end_game_sessions_batch deletes multiple keys in one UNNEST query.
+    t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
+    await db.games.start_game_sessions_batch([
+        (alice.id, guild.id, "WoW", t0),
+        (bob.id, guild.id, "Dota2", t0),
+    ])
+    ended = await db.games.end_game_sessions_batch([
+        (alice.id, guild.id, "WoW"),
+        (bob.id, guild.id, "Dota2"),
+        (999999, guild.id, "NonExistent"),
+    ])
+    assert set(ended.keys()) == {(alice.id, guild.id, "WoW"), (bob.id, guild.id, "Dota2")}
+    assert await db.games.get_active_game_sessions() == {}
+
+    # 2. /me (get_full_profile_bundle) skips buffer flush when caller has no buffered events.
+    await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=10.0)
+    bot.activity_tracker.buffering_enabled = True
+    bot.activity_tracker.buffer.enqueue_activity(
+        user_id=bob.id,
+        guild_id=guild.id,
+        channel_id=refs["general"].id,
+        now=t0,
+        joined_at=None,
+        msg_inc=1,
+        points_inc=2.0,
+    )
+    flush_calls = {"count": 0}
+    orig_flush = bot.activity_tracker.flush_pending_activity
+
+    async def spy_flush():
+        flush_calls["count"] += 1
+        return await orig_flush()
+
+    monkeypatch.setattr(bot.activity_tracker, "flush_pending_activity", spy_flush)
+    await bot.engine.get_full_profile_bundle(guild, alice)
+    assert flush_calls["count"] == 0
+    await bot.engine.get_full_profile_bundle(guild, bob)
+    assert flush_calls["count"] == 1
+
+    # 3. Inactivity sweep queries only users currently present in the guild.
+    old_dt = (t0 - datetime.timedelta(days=30)).replace(tzinfo=None)
+    await db.activity.update_activity(888888, guild.id)
+    async with db.pool.acquire() as conn:
+        await conn.execute("UPDATE user_activity SET last_active = $1 WHERE user_id = $2", old_dt, 888888)
+    inactive = await db.activity.get_inactive_users(
+        guild.id, Config.STAGE_1_DAYS, user_ids=[alice.id, bob.id]
+    )
+    assert 888888 not in inactive
 
 

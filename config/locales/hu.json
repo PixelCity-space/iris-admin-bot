@@ -28,7 +28,6 @@
     "STAT_SPOTIFY": "**Spotify:** `{spotify}` perc",
     "ERR_NO_DATA": "Még nincs adatod az adatbázisban. Írj pár üzenetet előbb!",
     "ERR_NO_DATA_PERIOD": "Sajnos ebben az időszakban még nincs rögzített adatod.",
-    "ERR_ADMIN_ONLY": "Ezt a parancsot csak az adminisztrációs csatornában (<#{id}>) használhatod!",
     "PRESENCE_WATCHING": "a PixelCity-t",
     "PRESENCE_WATCHING_PLAYERS": "{count} főt játékban",
     "PRESENCE_LISTENING_VOICE": "a voice-ban zajló vitát",

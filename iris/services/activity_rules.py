@@ -13,6 +13,7 @@ class ActivityProcessor:
     _compiled_patterns_src: tuple[str, ...] = ()
     _compiled_patterns: list[re.Pattern] = []
     _repeat_char_re: re.Pattern = re.compile(r"(.)\1{2,}")
+    _edge_punct_re: re.Pattern = re.compile(r"^[\W_]+|[\W_]+$")
 
     @classmethod
     def _get_media_patterns(cls) -> list[re.Pattern]:
@@ -28,7 +29,11 @@ class ActivityProcessor:
         if not normalized:
             return ""
         collapsed_chars = cls._repeat_char_re.sub(r"\1\1\1", normalized)
-        unique_words = dict.fromkeys(w.lower() for w in collapsed_chars.split())
+        unique_words: dict[str, None] = {}
+        for word in collapsed_chars.split():
+            token = cls._edge_punct_re.sub("", word.lower())
+            if token:
+                unique_words[token] = None
         return " ".join(unique_words)
 
     @classmethod

@@ -9,7 +9,11 @@ from iris.utils import to_naive_utc, utc_now
 class AnalyticsRepository(BaseRepository):
     @staticmethod
     def _cutoff(days: int | None) -> datetime.datetime | None:
-        return to_naive_utc(utc_now() - datetime.timedelta(days=days)) if days else None
+        if days is None:
+            return None
+        if days <= 0:
+            raise ValueError(f"Analytics days must be positive, got {days!r}")
+        return to_naive_utc(utc_now() - datetime.timedelta(days=days))
 
     async def get_peak_activity_raw(self, guild_id: int, days: int | None = None) -> list[list]:
         cutoff = self._cutoff(days)

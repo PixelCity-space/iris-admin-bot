@@ -50,6 +50,13 @@ def setup_logger(name: str = "ActivityBot", log_file: str | None = None, level: 
         logger.addHandler(handler)
         logger.addHandler(console_handler)
 
+    if name == "ActivityBot":
+        discord_logger = logging.getLogger("discord")
+        discord_logger.setLevel(logging.WARNING)
+        if not discord_logger.handlers:
+            discord_logger.addHandler(handler)
+            discord_logger.addHandler(console_handler)
+
     return logger
 
 

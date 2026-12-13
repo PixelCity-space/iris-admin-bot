@@ -49,11 +49,20 @@ class ReactionRolesCog(commands.Cog):
             role_id = int(custom_id.split(":")[1])
             guild = interaction.guild
             if not guild or not hasattr(interaction.user, "roles"):
+                await send_interaction_error(
+                    interaction,
+                    Messages.RR_ERROR_GENERIC,
+                    context=f"reaction-role button '{custom_id}' (missing guild context)",
+                )
                 return
             member = cast(discord.Member, interaction.user)
 
             role = guild.get_role(role_id)
             if not role:
+                log.warning(
+                    f"ReactionRoleButton: target role {role_id} not found in {guild.name} ({guild.id}) "
+                    f"for user {interaction.user.id}."
+                )
                 await interaction.response.send_message(Messages.RR_ERROR_ROLE_NOT_FOUND, ephemeral=True)
                 return
 
@@ -85,7 +94,9 @@ class ReactionRolesCog(commands.Cog):
         if not guild:
             return resolved
         for mapping in resolved:
-            if mapping.get("role_id", 0) == 0 and mapping.get("role_name"):
+            raw_rid = mapping.get("role_id")
+            rid = int(raw_rid) if raw_rid else 0
+            if rid == 0 and mapping.get("role_name"):
                 role = discord.utils.get(guild.roles, name=mapping["role_name"])
                 if role:
                     mapping["role_id"] = role.id
@@ -93,6 +104,10 @@ class ReactionRolesCog(commands.Cog):
                     log.warning(
                         f"ReactionRoles: configured role_name '{mapping['role_name']}' not found in {guild.name} ({guild.id})."
                     )
+            elif rid > 0 and guild.get_role(rid) is None:
+                log.warning(
+                    f"ReactionRoles: configured role_id {rid} not found in {guild.name} ({guild.id})."
+                )
             if not mapping.get("emoji") and mapping.get("emoji_name"):
                 emoji_obj = discord.utils.get(guild.emojis, name=mapping["emoji_name"])
                 if emoji_obj:
@@ -106,6 +121,8 @@ class ReactionRolesCog(commands.Cog):
     async def _sync_reactions(self, message: discord.Message, mappings: list[dict]) -> None:
         existing = {str(r.emoji) for r in getattr(message, "reactions", ())}
         for mapping in mappings:
+            if (mapping.get("role_id") or 0) <= 0:
+                continue
             emoji_str = mapping.get("emoji")
             if not emoji_str:
                 continue
@@ -130,7 +147,7 @@ class ReactionRolesCog(commands.Cog):
             log.warning(f"ReactionRoles: Configured guild {Config.GUILD_ID} not found.")
             return
 
-        bot_name = guild.me.display_name if guild.me else self.bot.user.name
+        bot_name = guild.me.display_name if guild.me else (self.bot.user.name if self.bot.user else "Iris")
 
         seen_identifiers: set[str] = set()
 
@@ -158,7 +175,10 @@ class ReactionRolesCog(commands.Cog):
                         log.error(f"Channel {channel_id} for reaction role '{identifier}' is unreachable: {e}")
                         return
 
-                mappings = self._resolve_mappings(guild, config_data.get("mappings", []))
+                raw_mappings = config_data.get("mappings", [])
+                if not isinstance(raw_mappings, list):
+                    raise ValueError(f"Reaction role config {identifier!r} 'mappings' must be a list")
+                mappings = self._resolve_mappings(guild, raw_mappings)
                 view = build_reaction_role_panel_view(config_data, mappings, bot_name)
 
                 db_record = await self.db.reaction_roles.get_reaction_role_message(guild.id, identifier)
@@ -227,9 +247,19 @@ class ReactionRolesCog(commands.Cog):
 
         guild = self.bot.get_guild(payload.guild_id)
         if not guild:
+            log.debug(f"Ignored reaction role event on message {payload.message_id}: guild {payload.guild_id} not in cache.")
             return
         member = payload.member or guild.get_member(payload.user_id)
-        if not member or member.bot:
+        if member is None:
+            try:
+                member = await guild.fetch_member(payload.user_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
+                log.debug(
+                    f"Could not resolve member {payload.user_id} for reaction role on message {payload.message_id} "
+                    f"in {guild.name}: {e}"
+                )
+                return
+        if member.bot:
             return
 
         matched_mapping = None

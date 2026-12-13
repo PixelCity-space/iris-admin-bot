@@ -31,6 +31,7 @@ class ActivityTracker:
         self._msg_author_cache: OrderedDict[int, tuple[int, bool]] = OrderedDict()
         self._missing_msg_cache: OrderedDict[int, float] = OrderedDict()
         self._inflight_author_lookups: dict[int, asyncio.Task] = {}
+        self._fetch_message_sem = asyncio.Semaphore(5)
 
     @property
     def buffering_enabled(self) -> bool:
@@ -160,7 +161,8 @@ class ActivityTracker:
                     return author_info
 
             try:
-                fetched = await channel.fetch_message(message_id)
+                async with self._fetch_message_sem:
+                    fetched = await channel.fetch_message(message_id)
                 if fetched and fetched.author:
                     author_info = (fetched.author.id, bool(fetched.author.bot))
                     self.cache_message_author(message_id, *author_info)
@@ -186,7 +188,8 @@ class ActivityTracker:
         """Score a guild message, persist activity stats, and update inactivity stage roles."""
         if message.author.bot or not message.guild:
             return
-        if message.channel.id in Config.EXCLUDED_CHANNELS:
+        if Config.is_channel_excluded(message.channel):
+            log.debug(f"Ignored message {message.id} in excluded channel {message.channel.id} (guild={message.guild.id}).")
             return
 
         self.cache_message_author(message.id, message.author.id, bool(message.author.bot))
@@ -230,10 +233,10 @@ class ActivityTracker:
 
     async def handle_raw_reaction_add(self, payload) -> None:
         """Award reaction points/interaction stats subject to cooldown and per-message dedup."""
-        if not payload.guild_id or payload.channel_id in Config.EXCLUDED_CHANNELS:
+        if not payload.guild_id or Config.is_channel_excluded(payload.channel_id):
             return
         guild = self.bot.get_guild(payload.guild_id)
-        if not guild:
+        if not guild or Config.is_channel_excluded(payload.channel_id, guild):
             return
 
         member = payload.member or guild.get_member(payload.user_id)
@@ -276,7 +279,7 @@ class ActivityTracker:
             )
         await self.inactivity.update_stage_roles(member, main_id)
 
-        channel = self.bot.get_channel(payload.channel_id)
+        channel = guild.get_channel_or_thread(payload.channel_id) or self.bot.get_channel(payload.channel_id)
         if not channel:
             log.debug(f"Skipping reaction interaction for msg {payload.message_id}: channel {payload.channel_id} not in cache.")
             return

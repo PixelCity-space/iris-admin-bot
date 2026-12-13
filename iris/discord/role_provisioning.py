@@ -128,7 +128,7 @@ async def sync_elite_roles(guild: discord.Guild, elites_repo) -> dict[str, int]:
                 old_role = guild.get_role(old_role_id)
                 if old_role is not None:
                     roles_to_delete[old_role.id] = (old_role, f"Retired elite category '{old_key}'")
-        elif old_role_id != resolved_role_ids.get(old_key):
+        elif old_key in resolved_role_ids and old_role_id != resolved_role_ids[old_key]:
             if old_role_id not in active_role_ids and old_role_id not in protected_ids:
                 old_role = guild.get_role(old_role_id)
                 if old_role is not None:

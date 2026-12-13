@@ -1,5 +1,8 @@
 """Real-time Discord audit log forwarder cog."""
 
+from collections.abc import Awaitable, Callable
+from typing import cast
+
 import discord
 from discord.ext import commands
 
@@ -97,7 +100,10 @@ class LoggingCog(commands.Cog):
         target_ids: set[int] | None = None,
         max_age_seconds: int = 15,
     ) -> dict[int, discord.abc.User | None]:
-        if not guild.me or not guild.me.guild_permissions.view_audit_log:
+        if not guild.me:
+            log.debug(f"Skipped audit log lookup in guild {guild.id}: guild.me not cached.")
+            return {}
+        if not guild.me.guild_permissions.view_audit_log:
             if guild.id not in self._warned_missing_audit_perm:
                 self._warned_missing_audit_perm.add(guild.id)
                 log.warning(f"Missing view_audit_log permission in {guild.name} ({guild.id}); audit moderator lookups skipped.")
@@ -122,7 +128,7 @@ class LoggingCog(commands.Cog):
         except discord.Forbidden:
             log.warning(f"Forbidden: Could not read audit logs for {action_type} in {guild.name}.")
         except discord.HTTPException as e:
-            log.warning(f"HTTP error reading audit logs for {action_type} in {guild.name}: {e}")
+            log.warning(f"HTTP error reading audit logs for {action_type} in {guild.name}: {e}", exc_info=True)
         return found
 
     async def get_audit_log_user(
@@ -238,7 +244,11 @@ class LoggingCog(commands.Cog):
                 )
                 resolve_fn = getattr(archive_cog, "resolve_edit_before_snapshot", None)
                 if callable(resolve_fn):
-                    handled, resolved_msg = await resolve_fn(payload.message_id, after_content)
+                    typed_resolve = cast(
+                        Callable[[int, str], Awaitable[tuple[bool, dict | None]]],
+                        resolve_fn,
+                    )
+                    handled, resolved_msg = await typed_resolve(payload.message_id, after_content)
                     if handled:
                         archive_msg = resolved_msg
                     else:

@@ -77,6 +77,13 @@ class StatsEngine:
         if tracker.has_pending_activity:
             await tracker.flush_pending_activity()
 
+    async def _flush_buffered_activity_for_user(self, user_id: int, guild_id: int) -> None:
+        if self.bot is None:
+            return
+        tracker = self.bot.activity_tracker
+        if tracker.buffer.has_pending_for_user(user_id, guild_id):
+            await tracker.flush_pending_activity()
+
     def _apply_pending_activity(self, guild_id: int, days: int | None, data: dict[int, dict]) -> None:
         if self.bot is None:
             return
@@ -188,13 +195,15 @@ class StatsEngine:
         if user:
             user_id = Config.get_main_id(user.id)
             u_raw = await self.db.activity.get_user_data(user_id, guild.id)
-            real_last_active = (u_raw.get("last_active") if u_raw else None) or now_utc
+            real_last_active = u_raw.get("last_active") if u_raw else None
             real_spotify = (u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0
             real_joined_at = u_raw.get("joined_at") if u_raw else None
 
             top_match = next(((i, e) for i, e in enumerate(top_entries, 1) if e.user_id == user_id), None)
             if top_match is not None:
                 rank, entry = top_match
+                if real_last_active is None and live_voice_sessions and (guild.id, user_id) in live_voice_sessions:
+                    real_last_active = now_utc
                 user_profile = UserProfileStats(
                     user=user,
                     points=entry.points,
@@ -226,11 +235,13 @@ class StatsEngine:
         live_voice_sessions: dict[tuple[int, int], VoiceSession] | None,
         now_utc: datetime.datetime,
     ) -> UserProfileStats:
-        real_last_active = (u_raw.get("last_active") if u_raw else None) or now_utc
+        real_last_active = u_raw.get("last_active") if u_raw else None
         real_spotify = (u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0
         rank: int | None
 
-        if days:
+        if days is not None:
+            if days <= 0:
+                raise ValueError(f"days must be positive, got {days!r}")
             cached_rank = self._get_cached_rank(guild.id, user_id, days)
             if cached_rank is not None:
                 rank = cached_rank
@@ -299,8 +310,10 @@ class StatsEngine:
         chart_days: int = 7,
     ) -> dict:
         """Load complete /me profile data using a single pooled DB connection."""
-        await self._flush_buffered_activity()
+        if social_days <= 0 or chart_days <= 0:
+            raise ValueError(f"social_days and chart_days must be positive, got {(social_days, chart_days)!r}")
         user_id = Config.get_main_id(user.id)
+        await self._flush_buffered_activity_for_user(user_id, guild.id)
         excluded_ids = list(Config.USER_MAPPING.keys())
 
         now_utc = utc_now()
@@ -347,10 +360,14 @@ class StatsEngine:
             live_points = curr_mins * sess.multiplier
             if sess.is_streaming:
                 live_stream = curr_mins
-            if daily_activity:
+            today_d = now_utc.date()
+            if daily_activity and daily_activity[-1][0] == today_d:
                 d_val, d_pts, d_v = daily_activity[-1]
                 daily_activity[-1] = (d_val, d_pts + live_points, d_v + live_voice)
+            else:
+                daily_activity.append((today_d, live_points, live_voice))
 
+        last_active = (u_raw.get("last_active") if u_raw else None) or (now_utc if sess else None)
         profile = UserProfileStats(
             user=user,
             points=(u_raw["points_total"] if u_raw else 0.0) + live_points,
@@ -361,7 +378,7 @@ class StatsEngine:
             voice_minutes=(u_raw["voice_minutes"] if u_raw else 0.0) + live_voice,
             stream_minutes=(u_raw["stream_minutes"] if u_raw else 0.0) + live_stream,
             spotify_minutes=(u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0,
-            last_active=(u_raw.get("last_active") if u_raw else None) or now_utc,
+            last_active=last_active,
             joined_at=u_raw.get("joined_at") if u_raw else None,
         )
         return {

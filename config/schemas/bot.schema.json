@@ -9,7 +9,6 @@
             "required": ["guild_id"],
             "properties": {
                 "guild_id": { "type": "integer", "minimum": 1, "description": "Primary Discord Guild (Server) ID." },
-                "admin_id": { "type": "integer", "minimum": 0, "description": "Text channel ID allowed for !sync_iris and !clear_commands_iris (0 = any channel)." },
                 "afk_id": { "type": "integer", "minimum": 0, "description": "Voice AFK channel ID where voice points are disabled." },
                 "excluded": { "type": "array", "items": { "type": "integer" }, "description": "Channel IDs excluded from message and reaction scoring." }
             }

@@ -6,8 +6,10 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+import asyncpg
+
 from iris.config import log
-from iris.utils import utc_today
+from iris.utils import ensure_utc, utc_today
 
 _LIVE_ACTIVITY_BATCH_SIZE = 25
 _MAX_PENDING_ACTIVITY_EVENTS = 5000
@@ -131,6 +133,11 @@ class ActivityBuffer:
     def has_pending(self) -> bool:
         return bool(self.user_updates or self.daily_updates or self.reaction_logs)
 
+    def has_pending_for_user(self, user_id: int, guild_id: int) -> bool:
+        return (user_id, guild_id) in self.user_updates or any(
+            r.user_id == user_id and r.guild_id == guild_id for r in self.reaction_logs
+        )
+
     @staticmethod
     def log_flush_task_error(task: asyncio.Task) -> None:
         if task.cancelled():
@@ -178,7 +185,7 @@ class ActivityBuffer:
         else:
             existing_user.merge(u_entry)
 
-        day = activity_date or utc_today()
+        day = activity_date or ensure_utc(now).date()
         d_key = (user_id, guild_id, channel_id, day)
         d_entry = PendingDailyActivity(
             user_id=user_id,
@@ -307,7 +314,7 @@ class ActivityBuffer:
                     f"Flushed {prev_count} buffered activity events "
                     f"(users={len(user_batch)}, daily={len(daily_batch)}, rx_logs={len(rx_batch)})."
                 )
-            except Exception as e:
+            except (asyncpg.PostgresError, OSError, TimeoutError, RuntimeError) as e:
                 self._restore_failed_batch(user_batch, daily_batch, rx_batch, prev_count)
                 log.error(
                     f"Error flushing {prev_count} buffered activity events (re-queued): "

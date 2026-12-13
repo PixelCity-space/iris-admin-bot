@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 import random
+import threading
 import time
 from collections import OrderedDict
 from functools import lru_cache
@@ -19,6 +20,7 @@ _REMOTE_IMAGE_CACHE: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
 _LOCAL_IMAGE_CACHE: OrderedDict[str, bytes] = OrderedDict()
 _PREPARED_BG_CACHE: OrderedDict[tuple[str | bytes, int, int, str, int], Image.Image] = OrderedDict()
 _OUTER_CARD_CACHE: OrderedDict[tuple[int, int, str], Image.Image] = OrderedDict()
+_CARD_CACHE_LOCK = threading.Lock()
 
 
 def _normalize_avatar_url(avatar_url: str, size: int = 256) -> str:
@@ -74,16 +76,18 @@ async def fetch_image(
             while len(_REMOTE_IMAGE_CACHE) > 16:
                 _REMOTE_IMAGE_CACHE.popitem(last=False)
         return data
-    except Exception as e:
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
         log.error(f"Failed to fetch image from {url}: {type(e).__name__}: {e}", exc_info=True)
     return None
 
 
 def _read_local_image(path_str: str) -> bytes | None:
     """Load an image file relative to workspace root or assets directory."""
-    if path_str in _LOCAL_IMAGE_CACHE:
-        _LOCAL_IMAGE_CACHE.move_to_end(path_str)
-        return _LOCAL_IMAGE_CACHE[path_str]
+    with _CARD_CACHE_LOCK:
+        cached = _LOCAL_IMAGE_CACHE.get(path_str)
+        if cached is not None:
+            _LOCAL_IMAGE_CACHE.move_to_end(path_str)
+            return cached
     candidates = [path_str] if os.path.isabs(path_str) else [
         os.path.join(Config.ROOT_DIR, path_str),
         os.path.join(Config.ASSETS_DIR, path_str),
@@ -93,10 +97,11 @@ def _read_local_image(path_str: str) -> bytes | None:
             try:
                 with open(candidate, "rb") as f:
                     data = f.read()
-                _LOCAL_IMAGE_CACHE[path_str] = data
-                _LOCAL_IMAGE_CACHE.move_to_end(path_str)
-                while len(_LOCAL_IMAGE_CACHE) > 16:
-                    _LOCAL_IMAGE_CACHE.popitem(last=False)
+                with _CARD_CACHE_LOCK:
+                    _LOCAL_IMAGE_CACHE[path_str] = data
+                    _LOCAL_IMAGE_CACHE.move_to_end(path_str)
+                    while len(_LOCAL_IMAGE_CACHE) > 16:
+                        _LOCAL_IMAGE_CACHE.popitem(last=False)
                 return data
             except OSError as e:
                 log.error(f"Failed to read local image {candidate}: {e}")
@@ -110,23 +115,26 @@ def hex_to_rgba(
     default: tuple[int, int, int, int] = (255, 255, 255, 255),
 ) -> tuple[int, int, int, int]:
     if not isinstance(hex_color, str):
+        if hex_color is not None:
+            log.warning(f"Invalid hex color '{hex_color}', falling back to {default}")
         return default
-    hex_color = hex_color.lstrip("#")
+    stripped = hex_color.lstrip("#")
     try:
-        if len(hex_color) == 6:
+        if len(stripped) == 6:
             return (
-                int(hex_color[0:2], 16),
-                int(hex_color[2:4], 16),
-                int(hex_color[4:6], 16),
+                int(stripped[0:2], 16),
+                int(stripped[2:4], 16),
+                int(stripped[4:6], 16),
                 255,
             )
-        if len(hex_color) == 8:
+        if len(stripped) == 8:
             return (
-                int(hex_color[0:2], 16),
-                int(hex_color[2:4], 16),
-                int(hex_color[4:6], 16),
-                int(hex_color[6:8], 16),
+                int(stripped[0:2], 16),
+                int(stripped[2:4], 16),
+                int(stripped[4:6], 16),
+                int(stripped[6:8], 16),
             )
+        log.warning(f"Invalid hex color '{hex_color}', falling back to {default}")
     except ValueError:
         log.warning(f"Invalid hex color '{hex_color}', falling back to {default}")
     return default
@@ -155,17 +163,19 @@ def _create_avatar_ring_base(ring_size: int, ring_color_rgba: tuple[int, int, in
 
 def _get_outer_card_layer(width: int, height: int, card_bg_color_hex: str) -> Image.Image:
     key = (width, height, card_bg_color_hex)
-    cached = _OUTER_CARD_CACHE.get(key)
-    if cached is not None:
-        _OUTER_CARD_CACHE.move_to_end(key)
-        return cached
+    with _CARD_CACHE_LOCK:
+        cached = _OUTER_CARD_CACHE.get(key)
+        if cached is not None:
+            _OUTER_CARD_CACHE.move_to_end(key)
+            return cached
     outer_card_color = hex_to_rgba(card_bg_color_hex, (25, 26, 28, 255))
     outer_card = Image.new("RGBA", (width, height), outer_card_color)
     outer_card.putalpha(_create_rounded_mask(width, height, 20))
-    _OUTER_CARD_CACHE[key] = outer_card
-    _OUTER_CARD_CACHE.move_to_end(key)
-    while len(_OUTER_CARD_CACHE) > 16:
-        _OUTER_CARD_CACHE.popitem(last=False)
+    with _CARD_CACHE_LOCK:
+        _OUTER_CARD_CACHE[key] = outer_card
+        _OUTER_CARD_CACHE.move_to_end(key)
+        while len(_OUTER_CARD_CACHE) > 16:
+            _OUTER_CARD_CACHE.popitem(last=False)
     return outer_card
 
 
@@ -179,10 +189,11 @@ def _prepare_bg_layer(
 ) -> Image.Image | None:
     digest_or_id: str | bytes = bg_cache_id if bg_cache_id is not None else hashlib.blake2b(bg_bytes, digest_size=16).digest()
     cache_key = (digest_or_id, inner_width, inner_height, overlay_color_hex, overlay_opacity)
-    cached = _PREPARED_BG_CACHE.get(cache_key)
-    if cached is not None:
-        _PREPARED_BG_CACHE.move_to_end(cache_key)
-        return cached
+    with _CARD_CACHE_LOCK:
+        cached = _PREPARED_BG_CACHE.get(cache_key)
+        if cached is not None:
+            _PREPARED_BG_CACHE.move_to_end(cache_key)
+            return cached
 
     try:
         bg_image = Image.open(io.BytesIO(bg_bytes)).convert("RGBA")
@@ -208,10 +219,11 @@ def _prepare_bg_layer(
         log.error(f"Error opening background image ({bg_cache_id or 'bytes'}): {type(e).__name__}: {e}", exc_info=True)
         return None
 
-    _PREPARED_BG_CACHE[cache_key] = inner_bg
-    _PREPARED_BG_CACHE.move_to_end(cache_key)
-    while len(_PREPARED_BG_CACHE) > 16:
-        _PREPARED_BG_CACHE.popitem(last=False)
+    with _CARD_CACHE_LOCK:
+        _PREPARED_BG_CACHE[cache_key] = inner_bg
+        _PREPARED_BG_CACHE.move_to_end(cache_key)
+        while len(_PREPARED_BG_CACHE) > 16:
+            _PREPARED_BG_CACHE.popitem(last=False)
     return inner_bg
 
 
@@ -244,12 +256,9 @@ _SUB_FONT_CANDIDATES = (
 
 @lru_cache(maxsize=64)
 def _load_font(font_path: str | None, size: int):
-    if font_path:
-        try:
-            return ImageFont.truetype(font_path, size)
-        except Exception as e:
-            log.warning(f"Failed to load font {font_path} at size {size}: {e}")
-    return ImageFont.load_default()
+    if font_path is None:
+        return ImageFont.load_default()
+    return ImageFont.truetype(font_path, size)
 
 
 def _measure_text(draw: ImageDraw.ImageDraw, text: str, font, fallback_height: int) -> tuple[float, float]:

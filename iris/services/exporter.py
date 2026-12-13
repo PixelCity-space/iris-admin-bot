@@ -345,15 +345,16 @@ class ServerExporter:
         self.db = db
         self.voice_tracker = voice_tracker
 
-    async def build_export(
+    async def _prepare_export_inputs(
         self,
         guild: discord.Guild,
         section: str = "all",
         days: int = 30,
-    ) -> dict[str, Any]:
-        """Build the JSON-serializable export payload for the requested section."""
+    ) -> tuple[_GuildExportSnapshot, dict[str, Any], set[str], dict[str, Any], dict[tuple[int, int], Any], datetime.datetime]:
         if section not in EXPORT_SECTIONS:
             raise ValueError(f"Unsupported export section: {section!r} (expected one of {EXPORT_SECTIONS})")
+        if days <= 0:
+            raise ValueError(f"Export days must be positive, got {days!r}")
         now = utc_now()
         include: set[str] = set(EXPORT_SECTIONS[1:]) if section == "all" else {section}
 
@@ -372,12 +373,9 @@ class ServerExporter:
             meta["logs_days"] = days
         payload: dict[str, Any] = {"meta": meta}
 
-        if "server" in include and include == {"server"}:
-            guild_snap = _GuildExportSnapshot(guild)
-            server_data, server_counts = await asyncio.to_thread(build_server_section, guild_snap)
-            payload["server"] = server_data
-            meta["summary"].update(server_counts)
-            return payload
+        if include == {"server"}:
+            return _GuildExportSnapshot(guild), payload, include, {}, {}, now
+
         # Fetch all needed database datasets concurrently across requested sections.
         tasks: dict[str, Any] = {}
         if "members" in include:
@@ -400,6 +398,18 @@ class ServerExporter:
 
         active_sessions = dict(self.voice_tracker.active_sessions) if self.voice_tracker else {}
         guild_snap = _GuildExportSnapshot(guild)
+        return guild_snap, payload, include, results, active_sessions, now
+
+    async def build_export(
+        self,
+        guild: discord.Guild,
+        section: str = "all",
+        days: int = 30,
+    ) -> dict[str, Any]:
+        """Build the JSON-serializable export payload for the requested section."""
+        guild_snap, payload, include, results, active_sessions, now = await self._prepare_export_inputs(
+            guild, section=section, days=days
+        )
         return await asyncio.to_thread(
             self._assemble_payload,
             guild_snap,
@@ -459,6 +469,19 @@ class ServerExporter:
 
         return payload
 
+    @classmethod
+    def _assemble_and_serialize(
+        cls,
+        guild: discord.Guild | _GuildExportSnapshot,
+        payload: dict[str, Any],
+        include: set[str],
+        results: dict[str, Any],
+        active_sessions: dict[tuple[int, int], Any],
+        now: datetime.datetime,
+    ) -> tuple[dict[str, Any], str]:
+        assembled = cls._assemble_payload(guild, payload, include, results, active_sessions, now)
+        return assembled, cls.to_json_text(assembled)
+
     async def build_export_with_json(
         self,
         guild: discord.Guild,
@@ -466,9 +489,18 @@ class ServerExporter:
         days: int = 30,
     ) -> tuple[dict[str, Any], str]:
         """Build export payload and serialize JSON off the event loop in one thread hop."""
-        payload = await self.build_export(guild, section=section, days=days)
-        json_text = await asyncio.to_thread(self.to_json_text, payload)
-        return payload, json_text
+        guild_snap, payload, include, results, active_sessions, now = await self._prepare_export_inputs(
+            guild, section=section, days=days
+        )
+        return await asyncio.to_thread(
+            self._assemble_and_serialize,
+            guild_snap,
+            payload,
+            include,
+            results,
+            active_sessions,
+            now,
+        )
 
     @staticmethod
     def to_json_text(payload: dict[str, Any]) -> str:
