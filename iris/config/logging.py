@@ -9,10 +9,32 @@ _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 _LOGS_DIR = os.path.join(_ROOT_DIR, "logs")
 
 
-def setup_logger(name: str = "ActivityBot", log_file: str | None = None, level: int = logging.INFO) -> logging.Logger:
+def parse_log_level(level_name: str | None, default: int = logging.INFO) -> tuple[int, bool]:
+    """Parse a logging level name (e.g. 'DEBUG', 'INFO') returning (level_int, is_valid)."""
+    if not level_name:
+        return default, True
+    normalized = str(level_name).strip().upper()
+    mapping = {
+        "CRITICAL": logging.CRITICAL,
+        "ERROR": logging.ERROR,
+        "WARNING": logging.WARNING,
+        "WARN": logging.WARNING,
+        "INFO": logging.INFO,
+        "DEBUG": logging.DEBUG,
+    }
+    if normalized in mapping:
+        return mapping[normalized], True
+    return default, False
+
+
+def setup_logger(name: str = "ActivityBot", log_file: str | None = None, level: int | None = None) -> logging.Logger:
     """Create and configure a rotating file + console logger."""
     os.makedirs(_LOGS_DIR, exist_ok=True)
     target_file = log_file or os.path.join(_LOGS_DIR, "activity_bot.log")
+    if level is None:
+        resolved_level, _ = parse_log_level(os.getenv("LOG_LEVEL"), logging.INFO)
+    else:
+        resolved_level = level
 
     formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
@@ -23,7 +45,7 @@ def setup_logger(name: str = "ActivityBot", log_file: str | None = None, level: 
     console_handler.setFormatter(formatter)
 
     logger = logging.getLogger(name)
-    logger.setLevel(level)
+    logger.setLevel(resolved_level)
     if not logger.handlers:
         logger.addHandler(handler)
         logger.addHandler(console_handler)
@@ -32,6 +54,15 @@ def setup_logger(name: str = "ActivityBot", log_file: str | None = None, level: 
 
 
 log = setup_logger()
+
+
+def configure_log_level(level_name: str | None) -> int:
+    """Update the shared ActivityBot logger level from environment/config."""
+    resolved, is_valid = parse_log_level(level_name, logging.INFO)
+    log.setLevel(resolved)
+    if not is_valid:
+        log.warning(f"Invalid LOG_LEVEL '{level_name}', falling back to INFO.")
+    return resolved
 
 
 def log_unhandled_exception(exc_type, exc_value, exc_traceback) -> None:

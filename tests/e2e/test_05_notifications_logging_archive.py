@@ -12,7 +12,7 @@ from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.rendering.cards import get_welcome_card
 from iris.services.notifications import NotificationService
-from tests.e2e.harness import FakeMessage
+from tests.e2e.fakes import FakeMessage
 
 
 async def test_scenario_31_member_join_records_history_and_sends_welcome_card(e2e_env):
@@ -195,8 +195,8 @@ async def test_scenario_39_historical_sync_backfills_and_prunes_retention(e2e_en
     for _ in range(4):
         await archive_cog.historical_sync_loop.coro(archive_cog)
 
-    state = await db.archive.get_sync_state(guild.id, refs["general"].id)
-    assert state["is_completed"] is True
+    states = await db.archive.get_sync_states_for_guild(guild.id)
+    assert states[refs["general"].id]["is_completed"] is True
     async with db.pool.acquire() as conn:
         total = await conn.fetchval("SELECT COUNT(*) FROM messages WHERE channel_id = $1", refs["general"].id)
     assert total == 250

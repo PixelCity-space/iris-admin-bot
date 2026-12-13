@@ -3,45 +3,44 @@
         "role_id": 0,
         "name": "Soundtrack",
         "color": "0x1DB954",
-        "previous_names": [
-            "SpotiViber"
-        ]
+        "enabled": true,
+        "previous_names": []
     },
     "godgamer": {
         "role_id": 0,
         "name": "GodGamer",
-        "color": "0xFFD700"
+        "color": "0xFFD700",
+        "enabled": true,
+        "previous_names": []
     },
     "variety": {
         "role_id": 0,
         "name": "Flex",
         "color": "0xE67E22",
-        "previous_names": [
-            "VarietyGamer"
-        ]
+        "enabled": true,
+        "previous_names": []
     },
     "streamer": {
         "role_id": 0,
         "name": "Showrunner",
         "color": "0x9146FF",
-        "previous_names": [
-            "Sharing is Caring"
-        ]
+        "enabled": true,
+        "previous_names": []
     },
     "media": {
         "role_id": 0,
         "name": "Dealer",
         "color": "0x9B59B6",
-        "previous_names": [
-            "MemeLord"
-        ]
+        "enabled": true,
+        "previous_names": []
     },
     "hall_of_fame": {
         "role_id": 0,
         "name": "Icon",
         "color": "0xB9F2FF",
-        "previous_names": [
-            "GOAT"
-        ]
-    }
+        "enabled": true,
+        "previous_names": []
+    },
+    "retired_names": []
 }
+

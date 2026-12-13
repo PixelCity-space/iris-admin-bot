@@ -8,7 +8,7 @@ import discord
 
 from iris.config import Config
 from iris.discord.cogs.events import EventsCog
-from tests.e2e.harness import FakeMessage
+from tests.e2e.fakes import FakeMessage
 
 
 def _playing(name: str):
@@ -87,7 +87,7 @@ async def test_scenario_15_gateway_reconnect_reconciles_games_idempotently(e2e_e
     guild.add_role(4003, "Stellaris", position=2)
 
     alice.activities = [_playing("World of Warcraft")]
-    await bot.tracker.sync_member_games(alice)
+    await bot.tracker.sync_guild_games_on_ready(guild, [alice])
     assert (alice.id, guild.id, "WoW") in bot.tracker.active_sessions
 
     # Simulate disconnect during which user switched from WoW to Stellaris, then reconnects.
@@ -167,7 +167,7 @@ async def test_scenario_18_reaction_to_uncached_message_awards_and_logs_social(e
     alice_data = await db.activity.get_user_data(alice.id, guild.id)
     assert alice_data["reaction_count"] == 1
     assert alice_data["points_total"] == Config.POINTS_REACTION
-    social = await db.activity.get_user_social_stats(alice.id, guild.id, days=30)
+    social = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["social"]
     assert social["top_emoji"] == "🔥"
     assert social["top_target"] == charlie.id
 
@@ -193,7 +193,7 @@ async def test_scenario_19_alt_reacting_to_main_excludes_self_social_target(e2e_
         )
     )
 
-    social = await db.activity.get_user_social_stats(main_bob.id, guild.id, days=30)
+    social = (await db.activity.get_user_profile_bundle(main_bob.id, guild.id))["social"]
     assert social["top_target"] is None
     main_data = await db.activity.get_user_data(main_bob.id, guild.id)
     assert main_data["reaction_count"] == 1

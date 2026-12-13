@@ -55,13 +55,6 @@ class ElitesRepository(BaseRepository):
             "media": _top_by("media"),
         }
 
-    async def log_elite_win(self, user_id: int, guild_id: int, category: str, win_date) -> None:
-        async with self.pool.acquire() as conn:
-            await conn.execute(
-                "INSERT INTO elite_history (user_id, guild_id, category, win_date) VALUES ($1, $2, $3, $4)",
-                user_id, guild_id, category, win_date,
-            )
-
     async def log_elite_wins_batch(self, records: list[tuple[int, int, str, object]]) -> None:
         """Batch-insert (user_id, guild_id, category, win_date) elite wins."""
         if not records:

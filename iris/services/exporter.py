@@ -42,6 +42,31 @@ def _resolve_member_name(guild: discord.Guild, user_id: int) -> str | None:
     return member.display_name if member else None
 
 
+class _GuildExportSnapshot:
+    """Thread-safe shallow snapshot of guild roles, channels, and members captured on the event loop."""
+
+    def __init__(self, guild: discord.Guild):
+        self.id = guild.id
+        self.name = guild.name
+        self.member_count = guild.member_count
+        self.default_role = guild.default_role
+        self.roles = list(guild.roles)
+        self.channels = list(guild.channels)
+        self.members = list(guild.members)
+        self._roles_by_id = {r.id: r for r in self.roles}
+        self._channels_by_id = {c.id: c for c in self.channels}
+        self._members_by_id = {m.id: m for m in self.members}
+
+    def get_role(self, role_id: int):
+        return self._roles_by_id.get(role_id)
+
+    def get_channel(self, channel_id: int):
+        return self._channels_by_id.get(channel_id)
+
+    def get_member(self, user_id: int):
+        return self._members_by_id.get(user_id)
+
+
 def _is_custom_role(target: Any, default_role: Any) -> bool:
     """Return True for non-default guild roles (supports discord.Role and duck-typed test doubles)."""
     return target != default_role and hasattr(target, "is_default") and not target.is_default()
@@ -326,6 +351,8 @@ class ServerExporter:
         days: int = 30,
     ) -> dict[str, Any]:
         """Build the JSON-serializable export payload for the requested section."""
+        if section not in EXPORT_SECTIONS:
+            raise ValueError(f"Unsupported export section: {section!r} (expected one of {EXPORT_SECTIONS})")
         now = utc_now()
         include = set(EXPORT_SECTIONS[1:]) if section == "all" else {section}
 
@@ -345,7 +372,8 @@ class ServerExporter:
         payload: dict[str, Any] = {"meta": meta}
 
         if "server" in include and include == {"server"}:
-            server_data, server_counts = await asyncio.to_thread(build_server_section, guild)
+            guild_snap = _GuildExportSnapshot(guild)
+            server_data, server_counts = await asyncio.to_thread(build_server_section, guild_snap)
             payload["server"] = server_data
             meta["summary"].update(server_counts)
             return payload
@@ -369,10 +397,11 @@ class ServerExporter:
             values = await asyncio.gather(*tasks.values())
             results = dict(zip(keys, values, strict=True))
 
-        active_sessions = self.voice_tracker.active_sessions if self.voice_tracker else {}
+        active_sessions = dict(self.voice_tracker.active_sessions) if self.voice_tracker else {}
+        guild_snap = _GuildExportSnapshot(guild)
         return await asyncio.to_thread(
             self._assemble_payload,
-            guild,
+            guild_snap,
             payload,
             include,
             results,

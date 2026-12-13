@@ -2,7 +2,9 @@
 
 import pytest
 
-from tests.e2e.harness import FakeBot, FakeGuild, apply_default_test_config, create_in_memory_db
+from tests.e2e.fakes import FakeBot, FakeGuild
+from tests.e2e.harness import apply_default_test_config
+from tests.e2e.memory_db import create_in_memory_db
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ import discord
 from iris.config import Config
 from iris.discord.cogs.events import EventsCog
 from iris.services.activity import ActivityProcessor
-from tests.e2e.harness import FakeMessage, move_member_voice
+from tests.e2e.fakes import FakeMessage, move_member_voice
 
 
 def _playing(name: str):
@@ -23,7 +23,7 @@ async def test_scenario_101_consecutive_empty_text_media_posts_bypass_duplicate_
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
     now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.events.utc_now", lambda: now)
+    monkeypatch.setattr("iris.services.activity.utc_now", lambda: now)
 
     cog = EventsCog(bot)
     att1 = [SimpleNamespace(url="https://cdn.example.com/pic1.png")]
@@ -65,7 +65,7 @@ async def test_scenario_103_alternating_short_chat_replies_are_not_suppressed(e2
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
     now = datetime.datetime(2026, 12, 13, 12, 5, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.events.utc_now", lambda: now)
+    monkeypatch.setattr("iris.services.activity.utc_now", lambda: now)
 
     cog = EventsCog(bot)
     for idx, text in enumerate(("gg", "ok", "gg"), start=10010):
@@ -137,7 +137,7 @@ async def test_scenario_106_main_and_alt_together_without_third_peer_score_zero_
     row = await db.activity.get_user_data(main_alice.id, guild.id)
     assert row["points_total"] == 0.0
     assert row["qualified_voice_minutes"] == 0.0
-    assert await db.voice.get_top_voice_partners(main_alice.id, guild.id, days=30) == []
+    assert (await db.activity.get_user_profile_bundle(main_alice.id, guild.id))["partners"] == []
 
 
 async def test_scenario_107_stream_fallback_name_and_midstream_game_launch_splits_detail(e2e_env, monkeypatch):
@@ -253,7 +253,7 @@ async def test_scenario_110_startup_batch_game_sync_reconciles_stale_and_assigns
     assert (m1.id, guild.id, "WoW") in db_active
     assert (m2.id, guild.id, "WoW") in db_active
     assert (m3.id, guild.id, "Dota2") in db_active
-    m4_games = await db.games.get_user_top_games(m4.id, guild.id, limit=3)
+    m4_games = (await db.activity.get_user_profile_bundle(m4.id, guild.id))["top_games"]
     assert any(g["name"] == "Stellaris" and abs(g["minutes"] - 12.0) < 0.1 for g in m4_games)
 
 
@@ -309,8 +309,8 @@ async def test_scenario_112_custom_game_role_prefix_assigns_unconfigured_game_ro
         SimpleNamespace(id=alice.id, bot=False, guild=guild, activities=[_playing("Hollow Knight")]),
         alice,
     )
-    games = await db.games.get_user_top_games(alice.id, guild.id, limit=3)
-    assert games[0]["name"] == "Player: Hollow Knight" and abs(games[0]["minutes"] - 10.0) < 0.1
+    games = [g for g in await db.games.get_all_game_players(guild.id) if g["user_id"] == alice.id]
+    assert games[0]["role_name"] == "Player: Hollow Knight" and abs(games[0]["total_minutes"] - 10.0) < 0.1
 
 
 async def test_scenario_113_simultaneous_spotify_game_and_voice_stream_isolate_sessions(e2e_env, monkeypatch):
@@ -353,7 +353,7 @@ async def test_scenario_113_simultaneous_spotify_game_and_voice_stream_isolate_s
     await bot.voice_tracker.handle_voice_state_update(alice, b2, a2)
 
     row = await db.activity.get_user_data(alice.id, guild.id)
-    top_games = await db.games.get_user_top_games(alice.id, guild.id, limit=3)
+    top_games = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["top_games"]
     assert abs(row["spotify_minutes"] - 10.0) < 0.1
     assert abs(row["voice_minutes"] - 30.0) < 0.1
     assert abs(row["stream_minutes"] - 30.0) < 0.1

@@ -4,7 +4,7 @@ import datetime
 
 from iris.config import Config
 from iris.discord.cogs.events import EventsCog
-from tests.e2e.harness import move_member_voice
+from tests.e2e.fakes import move_member_voice
 
 
 async def test_scenario_06_solo_voice_transitions_to_qualified_when_peer_joins(e2e_env, monkeypatch):
@@ -157,8 +157,8 @@ async def test_scenario_10_staggered_peers_record_bidirectional_overlaps(e2e_env
     b, a = move_member_voice(alice, None)
     await bot.voice_tracker.handle_voice_state_update(alice, b, a)
 
-    alice_partners = await db.voice.get_top_voice_partners(alice.id, guild.id, days=30)
-    bob_partners = await db.voice.get_top_voice_partners(bob.id, guild.id, days=30)
+    alice_partners = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["partners"]
+    bob_partners = (await db.activity.get_user_profile_bundle(bob.id, guild.id))["partners"]
     assert len(alice_partners) == 1 and alice_partners[0]["partner_id"] == bob.id
     assert abs(alice_partners[0]["overlap"] - 20.0) < 0.1
     assert len(bob_partners) == 1 and bob_partners[0]["partner_id"] == alice.id

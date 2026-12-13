@@ -62,16 +62,31 @@ def load_locales() -> None:
     loaded: dict[str, dict[str, str]] = {}
     for filename in sorted(os.listdir(locales_path)):
         if filename.endswith(".json"):
-            lang_code = filename[:-5]
+            lang_code = filename[:-5].lower()
             path = os.path.join(locales_path, filename)
             try:
                 with open(path, "r", encoding="utf-8") as f:
-                    loaded[lang_code] = json.load(f)
+                    data = json.load(f)
             except Exception as e:
                 log.error(f"Error loading locale {path}: {e}", exc_info=True)
                 raise
+            if not isinstance(data, dict):
+                raise TypeError(f"Locale file {path} must contain a JSON object, got {type(data).__name__}")
+            bad_vals = [k for k, v in data.items() if not isinstance(k, str) or not isinstance(v, str)]
+            if bad_vals:
+                raise TypeError(f"Locale file {path} contains non-string entries for keys: {bad_vals[:5]}")
+            loaded[lang_code] = data
     if not loaded:
         raise RuntimeError(f"No locale JSON files found in {locales_path}")
+
+    if len(loaded) > 1:
+        all_keys: set[str] = set().union(*loaded.values())
+        for lang_code, lang_dict in loaded.items():
+            missing = sorted(all_keys - lang_dict.keys())
+            if missing:
+                raise ValueError(
+                    f"Locale '{lang_code}' is missing {len(missing)} translation key(s): {missing[:10]}"
+                )
     _translations = loaded
 
 
@@ -85,22 +100,29 @@ def get_available_keys() -> set[str]:
 
 def set_language(lang_code: str) -> None:
     global _current_lang
-    _current_lang = lang_code.lower()
+    normalized = lang_code.lower()
+    if _translations and normalized not in _translations:
+        raise ValueError(
+            f"Language '{lang_code}' not found in loaded locales ({sorted(_translations.keys())})"
+        )
+    _current_lang = normalized
 
 
 def t(key: str, **kwargs) -> str:
     """Translate key in the active language and apply kwargs formatting if provided."""
-    lang_dict = _translations.get(_current_lang, _translations.get("en", {}))
-    text = lang_dict.get(key)
+    if _current_lang not in _translations:
+        raise LookupError(f"Active language '{_current_lang}' is not loaded in translations")
+    lang_dict = _translations[_current_lang]
+    if key not in lang_dict:
+        raise KeyError(f"Missing translation key '{key}' in locale '{_current_lang}'")
+    text = lang_dict[key]
 
-    if text is None:
-        text = _translations.get("en", {}).get(key, key)
-
-    if kwargs and isinstance(text, str):
+    if kwargs:
         try:
             text = text.format(**kwargs)
         except (KeyError, ValueError, IndexError) as e:
-            log.warning(f"Failed to format translation key '{key}' with {list(kwargs.keys())}: {e}")
+            log.error(f"Failed to format translation key '{key}' with {list(kwargs.keys())}: {e}")
+            raise
 
     return text
 
@@ -134,11 +156,15 @@ class Messages:
 
     @classmethod
     def get_lb_title(cls, timeframe: str) -> str:
-        return {
+        titles = {
             "weekly": cls.LB_TITLE_WEEKLY,
             "monthly": cls.LB_TITLE_MONTHLY,
             "alltime": cls.LB_TITLE_ALLTIME,
-        }.get(timeframe.lower(), cls.LB_TITLE_DEFAULT)
+        }
+        key = timeframe.lower()
+        if key not in titles:
+            raise ValueError(f"Unsupported leaderboard timeframe: {timeframe!r}")
+        return titles[key]
 
 
 Messages.load_language(Config.LANGUAGE)

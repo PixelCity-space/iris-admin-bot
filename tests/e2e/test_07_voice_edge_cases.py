@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import discord
 
-from tests.e2e.harness import FakeVoiceState, move_member_voice
+from tests.e2e.fakes import FakeVoiceState, move_member_voice
 
 
 def _playing(name: str):
@@ -35,7 +35,7 @@ async def test_scenario_48_voice_channel_switch_preserves_prior_overlap(e2e_env,
     assert sess.is_qualified is False
 
     # Prior 10m overlap with Bob in voice1 was persisted cleanly.
-    partners = await db.voice.get_top_voice_partners(alice.id, guild.id, days=30)
+    partners = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["partners"]
     assert len(partners) == 1 and partners[0]["partner_id"] == bob.id
     assert abs(partners[0]["overlap"] - 10.0) < 0.1
 
@@ -168,7 +168,7 @@ async def test_scenario_53_repeat_same_day_voice_overlap_accumulates_sum(e2e_env
     b, a = move_member_voice(alice, None)
     await bot.voice_tracker.handle_voice_state_update(alice, b, a)
 
-    partners = await db.voice.get_top_voice_partners(alice.id, guild.id, days=30)
+    partners = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["partners"]
     assert abs(partners[0]["overlap"] - 25.0) < 0.1
 
 

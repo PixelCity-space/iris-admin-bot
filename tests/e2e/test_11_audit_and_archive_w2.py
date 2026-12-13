@@ -9,7 +9,7 @@ from iris.config import Config
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
-from tests.e2e.harness import FakeInteraction, FakeMessage
+from tests.e2e.fakes import FakeInteraction, FakeMessage
 
 
 class FakeEmoji:
@@ -155,8 +155,8 @@ async def test_scenario_82_historical_sync_marks_forbidden_channel_completed_per
     archive_cog = ArchiveCog(bot)
     await archive_cog.historical_sync_loop.coro(archive_cog)
 
-    state = await db.archive.get_sync_state(guild.id, vault.id)
-    assert state["is_completed"] is True
+    states = await db.archive.get_sync_states_for_guild(guild.id)
+    assert states[vault.id]["is_completed"] is True
     assert (guild.id, vault.id) in archive_cog._completed_sync_channels
 
 
@@ -206,7 +206,7 @@ async def test_scenario_98_bulk_emoji_audit_logs_single_request_and_reaction_ski
             emoji="🔥",
         )
     )
-    social = await db.activity.get_user_social_stats(alice.id, guild.id, days=30)
+    social = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["social"]
     assert social["top_emoji"] == "🔥"
     assert social["top_target"] == bob.id
 

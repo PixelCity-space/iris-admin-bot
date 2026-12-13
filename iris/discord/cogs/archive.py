@@ -74,6 +74,7 @@ class ArchiveCog(commands.Cog):
             self._pending_messages = []
             try:
                 await self.db.archive.insert_messages_batch(batch)
+                log.debug(f"Flushed {len(batch)} archived messages to DB.")
             except Exception as e:
                 restored = batch + self._pending_messages
                 if len(restored) > _MAX_PENDING_ARCHIVE_MESSAGES:
@@ -124,6 +125,7 @@ class ArchiveCog(commands.Cog):
         sync_state = None
         for guild in self.bot.guilds:
             if not guild.me:
+                log.debug(f"Historical archive sync skipped guild {guild.name} ({guild.id}): guild.me unavailable.")
                 continue
             unread_candidates = []
             for ch in guild.text_channels:
@@ -193,12 +195,23 @@ class ArchiveCog(commands.Cog):
                     f"Historical archive sync: Saved {len(records)}/{len(messages)} messages from #{channel_to_sync.name}..."
                 )
         except discord.Forbidden:
-            await self._save_sync_state(
-                channel_to_sync.guild.id,
-                channel_to_sync.id,
-                sync_state["oldest_message_id"],
-                True,
+            log.warning(
+                f"Forbidden: Missing read_message_history in #{channel_to_sync.name} ({channel_to_sync.id}); "
+                f"marking historical archive sync complete for this channel."
             )
+            try:
+                await self._save_sync_state(
+                    channel_to_sync.guild.id,
+                    channel_to_sync.id,
+                    sync_state["oldest_message_id"],
+                    True,
+                )
+            except Exception as state_err:
+                log.error(
+                    f"Failed to save completed sync state after Forbidden for #{channel_to_sync.name} ({channel_to_sync.id}): "
+                    f"{type(state_err).__name__}: {state_err}",
+                    exc_info=True,
+                )
         except Exception as e:
             log.error(f"Error during historical sync for {channel_to_sync.name}: {e}", exc_info=True)
 

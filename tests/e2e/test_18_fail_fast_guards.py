@@ -1,5 +1,6 @@
 """Tests verifying fail-fast behavior and data-loss prevention across config, UI, and cogs."""
 
+import datetime
 import json
 import logging
 from types import SimpleNamespace
@@ -11,25 +12,33 @@ import pytest
 from iris.bot import IrisBot
 from iris.config import Config, Messages
 from iris.config import i18n
+from iris.config.logging import configure_log_level, log as activity_log
 from iris.discord.cogs.archive import ArchiveCog
+from iris.discord.cogs.elites import ElitesCog
+from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
+from iris.discord.cogs.reports import ReportsCog
+from iris.discord.cogs.stats import StatsCog
+from iris.discord.role_sync import safe_edit_member_roles
+from iris.services.exporter import ServerExporter
 from iris.services.notifications import NotificationService
 from iris.ui.icons import Icons
-from iris.ui.views import ModernElitesView
-from tests.e2e.harness import FakeMessage
+from iris.ui.panels import build_reaction_role_panel_view
+from iris.ui.spotlight import ModernElitesView
+from tests.e2e.fakes import FakeInteraction, FakeMessage
 
 
 def test_config_read_json_fails_fast_on_missing_or_corrupt_file(tmp_path, monkeypatch):
     monkeypatch.setattr(Config, "CONFIG_DIR", str(tmp_path))
 
     with pytest.raises(FileNotFoundError):
-        Config._read_json("missing.json", {})
+        Config._read_json("missing.json")
 
     bad_file = tmp_path / "broken.json"
     bad_file.write_text("{invalid json", encoding="utf-8")
     with pytest.raises(json.JSONDecodeError):
-        Config._read_json("broken.json", {})
+        Config._read_json("broken.json")
 
 
 def test_config_validate_requires_database_url(monkeypatch):
@@ -175,4 +184,373 @@ async def test_silent_config_skips_emit_deduped_warnings(e2e_env, monkeypatch, c
         ReactionRolesCog._resolve_mappings(guild, [{"role_name": "MissingRole", "emoji_name": "MissingEmoji"}])
     assert any("MissingRole" in r.message for r in caplog.records)
     assert any("MissingEmoji" in r.message for r in caplog.records)
+
+
+def test_configure_log_level_valid_and_invalid_fallback(caplog):
+    orig_level = activity_log.level
+    try:
+        assert configure_log_level("debug") == logging.DEBUG
+        assert activity_log.level == logging.DEBUG
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+            assert configure_log_level("NOPE") == logging.INFO
+            assert activity_log.level == logging.INFO
+        assert any("Invalid LOG_LEVEL" in r.message for r in caplog.records)
+    finally:
+        activity_log.setLevel(orig_level)
+
+
+async def test_server_analysis_logs_errors_and_handles_unknown_type(e2e_env, monkeypatch, caplog):
+    bot, guild, db, _refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    cog = ReportsCog(bot)
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("analytics boom")
+
+    monkeypatch.setattr(db.analytics, "get_voice_usage_raw", boom)
+    inter1 = FakeInteraction(guild, alice)
+    with caplog.at_level(logging.ERROR, logger="ActivityBot"):
+        await cog.server_analysis.callback(cog, inter1, type="voice", timeframe="30")
+    assert any("Error in /server-analysis" in r.message and "analytics boom" in r.message for r in caplog.records)
+    assert len(inter1.replies) == 1
+
+    caplog.clear()
+    inter2 = FakeInteraction(guild, alice)
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        await cog.server_analysis.callback(cog, inter2, type="nonexistent", timeframe="30")
+    assert any("Unknown server-analysis type" in r.message for r in caplog.records)
+    assert len(inter2.replies) == 1
+
+
+async def test_audit_log_and_author_lookup_survive_transient_http_errors(e2e_env, monkeypatch, caplog):
+    bot, guild, _db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    guild.me = guild.add_member(9999, "Iris", bot=True, roles=[guild.default_role, refs["r_bot_top"]])
+
+    async def http_err_audit(*_args, **_kwargs):
+        raise discord.HTTPException(SimpleNamespace(status=502, reason="Bad Gateway"), "bad gateway")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(guild, "audit_logs", http_err_audit)
+    log_cog = LoggingCog(bot)
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        await log_cog.on_member_ban(guild, alice)
+    assert any("HTTP error reading audit logs" in r.message for r in caplog.records)
+    assert len(refs["logs"].messages) == 1
+
+    async def http_err_fetch(_mid: int):
+        raise discord.HTTPException(SimpleNamespace(status=503, reason="Unavailable"), "unavailable")
+
+    monkeypatch.setattr(refs["general"], "fetch_message", http_err_fetch)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        res = await bot.activity_tracker.resolve_message_author_info(refs["general"], 88801)
+    assert res is None
+    assert any("HTTP error fetching msg 88801" in r.message for r in caplog.records)
+    assert 88801 not in bot.activity_tracker._missing_msg_cache
+
+
+async def test_reaction_role_button_logs_forbidden_cleanly(e2e_env, caplog):
+    bot, guild, _db, _refs = e2e_env
+    high_role = guild.add_role(4200, "AdminRole", position=100)
+    alice = guild.add_member(111, "alice")
+    cog = ReactionRolesCog(bot)
+
+    inter = FakeInteraction(
+        guild,
+        alice,
+        interaction_type=discord.InteractionType.component,
+        data={"custom_id": f"rr_btn:{high_role.id}"},
+    )
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        await cog.on_interaction(inter)
+    assert any("Forbidden: Could not manage reaction-role button" in r.message for r in caplog.records)
+    assert len(inter.replies) == 1
+
+
+def test_config_load_and_validate_fail_fast_on_structural_and_semantic_errors(tmp_path, monkeypatch):
+    # Wrong root JSON types must raise TypeError instead of silently resetting subsystems.
+    for fname, content in (
+        ("bot.json", "[]"),
+        ("activity.json", "{}"),
+        ("elites.json", "{}"),
+        ("notifications.json", "{}"),
+        ("reaction_roles.json", "{}"),
+        ("logging.json", "{}"),
+        ("emojis.json", "{}"),
+    ):
+        (tmp_path / fname).write_text(content, encoding="utf-8")
+
+    monkeypatch.setattr(Config, "CONFIG_DIR", str(tmp_path))
+    with pytest.raises(TypeError):
+        Config._load_all()
+    monkeypatch.undo()
+    Config.initialize()
+
+    # Semantic validation failures in Config.validate()
+    monkeypatch.setattr(Config, "TOKEN", "fake-token")
+    monkeypatch.setattr(Config, "DATABASE_URL", "postgresql://user:pass@localhost:5432/iris")
+    monkeypatch.setattr(Config, "STAGE_1_ROLE_ID", 1)
+    monkeypatch.setattr(Config, "STAGE_2_ROLE_ID", 2)
+    monkeypatch.setattr(Config, "BASIC_MEMBER_ROLE_ID", 3)
+    monkeypatch.setattr(Config, "GUILD_ID", 100)
+
+    monkeypatch.setattr(Config, "POINTS_MESSAGE_SCALE", 0)
+    assert "points_message_scale" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "POINTS_MESSAGE_SCALE", 50)
+
+    monkeypatch.setattr(Config, "MEDIA_PATTERNS", ["[unclosed("])
+    assert "media.patterns" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "MEDIA_PATTERNS", [])
+
+    monkeypatch.setattr(Config, "USER_MAPPING", {10: 20, 20: 30})
+    assert "user_mapping" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "USER_MAPPING", {})
+
+    monkeypatch.setattr(Config, "PRESENCE_ROTATION", ["typo_category"])
+    assert "presence_rotation" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "PRESENCE_ROTATION", ["stats"])
+
+    monkeypatch.setattr(Config, "REACTION_ROLES", [{"channel_id": 1001, "mode": "buttons"}])
+    assert "identifier" in (Config.validate() or "")
+
+    monkeypatch.setattr(
+        Config,
+        "REACTION_ROLES",
+        [{"identifier": "dup", "channel_id": 1001, "mode": "typo"}],
+    )
+    assert "mode" in (Config.validate() or "")
+
+
+def test_i18n_parity_and_missing_key_fail_fast(tmp_path, monkeypatch):
+    monkeypatch.setattr(Config, "LOCALES_DIR", str(tmp_path))
+    (tmp_path / "en.json").write_text('{"A": "hello {name}", "B": "bye"}', encoding="utf-8")
+    (tmp_path / "hu.json").write_text('{"A": "szia {name}"}', encoding="utf-8")
+
+    try:
+        with pytest.raises(ValueError, match="missing 1 translation key"):
+            i18n.load_locales()
+
+        (tmp_path / "hu.json").write_text('{"A": "szia {name}", "B": "viszlát"}', encoding="utf-8")
+        Messages.load_language("hu")
+        with pytest.raises(KeyError):
+            i18n.t("NON_EXISTENT_KEY")
+        with pytest.raises(KeyError):
+            i18n.t("A", wrong_arg="x")
+        with pytest.raises(ValueError, match="Unsupported leaderboard timeframe"):
+            Messages.get_lb_title("quarterly")
+    finally:
+        monkeypatch.undo()
+        Messages.load_language(Config.LANGUAGE)
+
+
+async def test_domain_enums_and_panels_fail_fast_on_unknown_values(e2e_env):
+    bot, guild, db, _refs = e2e_env
+    exporter = ServerExporter(db)
+
+    with pytest.raises(ValueError, match="Unsupported export section"):
+        await exporter.build_export(guild, section="unknown_section")
+
+    with pytest.raises(ValueError, match="Unsupported leaderboard timeframe"):
+        await bot.engine.get_leaderboard(guild, timeframe="yearly")
+
+    with pytest.raises(ValueError, match="Unsupported game stats timeframe"):
+        await db.games.get_game_stats_report(guild.id, timeframe="yearly")
+
+    with pytest.raises(ValueError, match="Unsupported reaction role panel mode"):
+        build_reaction_role_panel_view({"identifier": "p1", "mode": "dropdown"}, [], "Iris")
+
+    with pytest.raises(ValueError, match="Unsupported button style"):
+        build_reaction_role_panel_view(
+            {"identifier": "p1", "mode": "buttons"},
+            [{"role_id": 123, "label": "X", "style": "neon"}],
+            "Iris",
+        )
+
+
+async def test_reaction_roles_missing_or_duplicate_identifier_never_posts_panel(e2e_env, monkeypatch, caplog):
+    bot, guild, db, refs = e2e_env
+    role = guild.add_role(4300, "Voter", position=2)
+    ch = refs["general"]
+
+    monkeypatch.setattr(
+        Config,
+        "REACTION_ROLES",
+        [
+            {"channel_id": ch.id, "mode": "buttons", "mappings": [{"role_id": role.id, "label": "A"}]},
+            {"identifier": "same_id", "channel_id": ch.id, "mode": "buttons", "mappings": [{"role_id": role.id, "label": "B"}]},
+            {"identifier": "same_id", "channel_id": ch.id, "mode": "buttons", "mappings": [{"role_id": role.id, "label": "C"}]},
+        ],
+    )
+
+    cog = ReactionRolesCog(bot)
+    with caplog.at_level(logging.ERROR, logger="ActivityBot"):
+        await cog.init_reaction_roles()
+
+    assert len(ch.messages) == 1
+    assert await db.reaction_roles.get_reaction_role_message(guild.id, "rr_menu_0") is None
+    assert any("missing a valid 'identifier'" in r.message for r in caplog.records)
+    assert any("Duplicate reaction role identifier" in r.message for r in caplog.records)
+
+
+async def test_voice_multiplier_required_and_qualified_state_survives_reconcile(e2e_env):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    bob = guild.add_member(222, "bob")
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=25), 2.0, False, None, is_qualified=True)
+
+    with pytest.raises(ValueError, match="multiplier must not be None"):
+        await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, None, False, None, True)
+
+    # Bob was qualified in DB and disconnected while bot was offline -> reconcile must preserve qualified_voice_minutes.
+    await db.voice.start_voice_session(bob.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=25), 2.0, False, None, is_qualified=True)
+    cog = EventsCog(bot)
+    await cog.on_ready()
+
+    bob_data = await db.activity.get_user_data(bob.id, guild.id)
+    assert bob_data is not None
+    assert bob_data["qualified_voice_minutes"] >= 24.5
+
+
+async def test_elites_unresolved_role_does_not_record_phantom_win(e2e_env, monkeypatch, caplog):
+    bot, guild, db, _refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    r_spot = guild.add_role(6001, "SpotiViber", position=2)
+
+    monkeypatch.setattr(
+        Config,
+        "ELITE_ROLES",
+        {
+            "spotify": {"role_id": r_spot.id, "name": "SpotiViber", "color": "0x1DB954"},
+            "godgamer": {"role_id": 60999, "name": "BrokenGamer", "color": "0xE74C3C"},
+        },
+    )
+
+    async def forbidden_create_role(**_kwargs):
+        raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "No manage_roles")
+
+    monkeypatch.setattr(guild, "create_role", forbidden_create_role)
+
+    day = datetime.date(2026, 12, 10)
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes, game_minutes) VALUES ($1, $2, 0, $3, 90, 200)",
+            alice.id,
+            guild.id,
+            day,
+        )
+
+    monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
+    cog = ElitesCog(bot)
+    with caplog.at_level(logging.ERROR, logger="ActivityBot"):
+        await cog.service.run_weekly_elites(guild, now=monday)
+
+    wins = await db.elites.get_elite_wins(alice.id, guild.id)
+    assert wins.get("spotify") == 1
+    assert "gamer_total" not in wins
+    assert any("Cannot record Elite win" in r.message for r in caplog.records)
+
+
+async def test_unknown_component_actions_log_and_reply_safely(e2e_env, caplog):
+    bot, guild, _db, _refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    stats_cog = StatsCog(bot)
+    elites_cog = ElitesCog(bot)
+
+    inter_stats = FakeInteraction(
+        guild, alice, interaction_type=discord.InteractionType.component, data={"custom_id": "top:bad_action"}
+    )
+    inter_elites = FakeInteraction(
+        guild, alice, interaction_type=discord.InteractionType.component, data={"custom_id": "elites:bad_tab"}
+    )
+
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        await stats_cog.on_interaction(inter_stats)
+        await elites_cog.on_interaction(inter_elites)
+
+    assert len(inter_stats.replies) == 1 and inter_stats.replies[0]["ephemeral"] is True
+    assert len(inter_elites.replies) == 1 and inter_elites.replies[0]["ephemeral"] is True
+    assert any("Unknown stats component action 'bad_action'" in r.message for r in caplog.records)
+    assert any("Unknown elites tab 'bad_tab'" in r.message for r in caplog.records)
+
+
+async def test_safe_edit_member_roles_and_embed_missing_image_log_context(e2e_env, monkeypatch, caplog):
+    _bot, guild, _db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    role = guild.add_role(4400, "VIP", position=2)
+
+    async def http_err_add(*_args, **_kwargs):
+        raise discord.HTTPException(SimpleNamespace(status=503, reason="Unavailable"), "unavailable")
+
+    monkeypatch.setattr(alice, "add_roles", http_err_add)
+    with caplog.at_level(logging.ERROR, logger="ActivityBot"):
+        ok = await safe_edit_member_roles(alice, add=(role,), role_label="test role")
+    assert ok is False
+    assert any(
+        "HTTP error updating test role" in r.message and str(alice.id) in r.message and str(role.id) in r.message
+        for r in caplog.records
+    )
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        await NotificationService.send_notification(
+            alice,
+            {
+                "enabled": True,
+                "mode": "embed",
+                "channel_id": refs["welcome"].id,
+                "title": "Hi",
+                "description": "Hello {user.name}",
+                "images": ["assets/images/does_not_exist_999.png"],
+            },
+        )
+    assert any("Notification embed image file not found" in r.message for r in caplog.records)
+    assert len(refs["welcome"].messages) == 1
+
+
+def test_example_configs_load_validate_and_init_does_not_overwrite(tmp_path, monkeypatch):
+    from pathlib import Path
+    import shutil
+
+    import main as entrypoint
+
+    real_root = Path(Config.ROOT_DIR)
+    (tmp_path / ".env.example").write_text((real_root / ".env.example").read_text(encoding="utf-8"), encoding="utf-8")
+    cfg_dst = tmp_path / "config"
+    cfg_dst.mkdir()
+    for src in (real_root / "config").glob("*.example.json"):
+        shutil.copyfile(src, cfg_dst / src.name)
+
+    # Pre-create one existing config to verify --init preserves user customizations unless force=True.
+    custom_bot = cfg_dst / "bot.json"
+    custom_bot.write_text('{"custom": true}', encoding="utf-8")
+
+    created, skipped = entrypoint.init_local_configs(tmp_path, force=False)
+    assert custom_bot in skipped
+    assert json.loads(custom_bot.read_text(encoding="utf-8")) == {"custom": True}
+    assert (tmp_path / ".env").is_file()
+    assert len(created) == 7  # .env + 6 remaining example configs
+
+    # Now overwrite with clean example templates and validate full Config + Icons + i18n pipeline.
+    entrypoint.init_local_configs(tmp_path, force=True)
+    monkeypatch.setattr(Config, "CONFIG_DIR", str(cfg_dst))
+    try:
+        Config._load_all()
+        Icons.setup(Config)
+        Messages.load_language(Config.LANGUAGE)
+        monkeypatch.setattr(Config, "TOKEN", "example-token")
+        monkeypatch.setattr(Config, "DATABASE_URL", "postgresql://user:pass@localhost:5432/iris")
+        monkeypatch.setattr(Config, "GUILD_ID", 123456789)
+        assert Config.validate() is None
+    finally:
+        monkeypatch.undo()
+        Config.initialize()
+        Icons.setup(Config)
+        Messages.load_language(Config.LANGUAGE)
+
+
 

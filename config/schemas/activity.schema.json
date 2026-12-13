@@ -1,0 +1,36 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Iris Activity Thresholds & Scoring (config/activity.json)",
+    "type": "object",
+    "properties": {
+        "thresholds": {
+            "type": "object",
+            "properties": {
+                "stage_1_days": { "type": "integer", "minimum": 1, "description": "Days of inactivity before assigning Stage 1 role." },
+                "stage_2_grace_days": { "type": "integer", "minimum": 1, "description": "Days a returning Stage 2 member keeps Stage 2 if they stop participating again." },
+                "inactive_game_days": { "type": "integer", "minimum": 1, "description": "Days since last playtime before bot-assigned game roles are removed." },
+                "social_stats_days": { "type": "integer", "minimum": 1, "description": "Rolling window in days for monthly leaderboards and /me social highlights." },
+                "check_interval_hours": { "type": "number", "exclusiveMinimum": 0, "description": "Inactivity & game-role cleanup loop interval in hours." },
+                "elites_win_threshold": { "type": "integer", "minimum": 1, "description": "Total weekly Spotlight wins needed for Hall of Fame (GOAT / Icon) role." },
+                "variety_min_minutes": { "type": "number", "minimum": 0, "description": "Minimum weekly minutes in a game to count toward Gamer Variety." },
+                "basic_member_time_threshold_minutes": { "type": "number", "minimum": 0, "description": "Qualified unmuted peer voice minutes needed for Basic Member (0 disables)." }
+            }
+        },
+        "scoring": {
+            "type": "object",
+            "properties": {
+                "points_message_base": { "type": "number", "minimum": 0 },
+                "points_message_scale": { "type": "number", "exclusiveMinimum": 0, "description": "Characters per bonus point (must be > 0)." },
+                "points_message_max": { "type": "number", "minimum": 0 },
+                "message_duplicate_window_seconds": { "type": "number", "minimum": 0 },
+                "points_reaction": { "type": "number", "minimum": 0 },
+                "reaction_cooldown_seconds": { "type": "number", "minimum": 0 },
+                "points_voice_per_min": { "type": "number", "minimum": 0 },
+                "points_voice_streaming_bonus": { "type": "number", "minimum": 0 },
+                "points_voice_video_bonus": { "type": "number", "minimum": 0 },
+                "points_media_bonus": { "type": "number", "minimum": 0 }
+            }
+        }
+    }
+}
+

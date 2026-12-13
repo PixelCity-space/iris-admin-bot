@@ -119,7 +119,7 @@ async def test_scenario_64_presence_cog_rotates_and_truncates_long_names(e2e_env
     long_name = "SuperUltraLongDisplayNameThatExceeds35Chars"
     alice = guild.add_member(111, "alice", display_name=long_name)
 
-    await db.elites.log_elite_win(alice.id, guild.id, "spotify", datetime.date(2026, 12, 7))
+    await db.elites.log_elite_wins_batch([(alice.id, guild.id, "spotify", datetime.date(2026, 12, 7))])
     bot.tracker.active_sessions[(alice.id, guild.id, "WoW")] = datetime.datetime.now(datetime.timezone.utc)
 
     monkeypatch.setattr(Config, "PRESENCE_ROTATION", ["elites", "stats"])

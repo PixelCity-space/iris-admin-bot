@@ -7,6 +7,8 @@ from iris.db.base import BaseRepository
 from iris.utils import to_naive_utc, utc_now
 
 
+_PRUNE_BATCH_SIZE = 10000
+
 _INSERT_MESSAGE_SQL = """
     INSERT INTO messages (message_id, guild_id, channel_id, user_id, username, is_bot, content, attachments, timestamp)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -25,17 +27,6 @@ class ArchiveRepository(BaseRepository):
                 r["channel_id"]: {"oldest_message_id": r["oldest_message_id"], "is_completed": bool(r["is_completed"])}
                 for r in rows
             }
-
-    async def get_sync_state(self, guild_id: int, channel_id: int) -> dict:
-        async with self.pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT oldest_message_id, is_completed FROM channel_sync_state WHERE guild_id = $1 AND channel_id = $2",
-                guild_id,
-                channel_id,
-            )
-            if row:
-                return {"oldest_message_id": row["oldest_message_id"], "is_completed": bool(row["is_completed"])}
-            return {"oldest_message_id": None, "is_completed": False}
 
     async def update_sync_state(
         self, guild_id: int, channel_id: int, oldest_message_id: int | None, is_completed: bool
@@ -71,16 +62,24 @@ class ArchiveRepository(BaseRepository):
     async def insert_messages_batch(self, records: list[tuple]) -> None:
         if not records:
             return
-        normalized = [
-            (mid, gid, cid, uid, uname, bool(is_bot), content, att, to_naive_utc(ts))
-            for (mid, gid, cid, uid, uname, is_bot, content, att, ts) in records
-        ]
+        mids = [r[0] for r in records]
+        gids = [r[1] for r in records]
+        cids = [r[2] for r in records]
+        uids = [r[3] for r in records]
+        unames = [r[4] for r in records]
+        is_bots = [bool(r[5]) for r in records]
+        contents = [r[6] for r in records]
+        atts = [r[7] for r in records]
+        timestamps = [to_naive_utc(r[8]) for r in records]
         async with self.pool.acquire() as conn:
-            await conn.executemany(_INSERT_MESSAGE_SQL, normalized)
-
-    async def update_message_content(self, message_id: int, new_content: str) -> None:
-        async with self.pool.acquire() as conn:
-            await conn.execute("UPDATE messages SET content = $1 WHERE message_id = $2", new_content, message_id)
+            await conn.execute("""
+                INSERT INTO messages (message_id, guild_id, channel_id, user_id, username, is_bot, content, attachments, timestamp)
+                SELECT * FROM UNNEST(
+                    $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[],
+                    $5::text[], $6::boolean[], $7::text[], $8::text[], $9::timestamp[]
+                )
+                ON CONFLICT (message_id) DO NOTHING
+            """, mids, gids, cids, uids, unames, is_bots, contents, atts, timestamps)
 
     async def get_and_update_message_content(
         self,
@@ -129,11 +128,20 @@ class ArchiveRepository(BaseRepository):
         if not retention_days or retention_days <= 0:
             return 0
         cutoff_date = to_naive_utc(utc_now() - datetime.timedelta(days=retention_days))
+        total_deleted = 0
         async with self.pool.acquire() as conn:
-            res = await conn.execute("DELETE FROM messages WHERE timestamp < $1", cutoff_date)
-            try:
-                return int(res.split(" ")[1])
-            except (IndexError, ValueError):
-                log.warning(f"Unexpected DELETE status from prune_database: {res!r}")
-                return 0
+            while True:
+                res = await conn.execute(
+                    "DELETE FROM messages WHERE ctid IN (SELECT ctid FROM messages WHERE timestamp < $1 LIMIT $2)",
+                    cutoff_date,
+                    _PRUNE_BATCH_SIZE,
+                )
+                try:
+                    batch_deleted = int(res.split(" ")[1])
+                except (IndexError, ValueError):
+                    log.warning(f"Unexpected DELETE status from prune_database: {res!r}")
+                    return total_deleted
+                total_deleted += batch_deleted
+                if batch_deleted < _PRUNE_BATCH_SIZE:
+                    return total_deleted
 

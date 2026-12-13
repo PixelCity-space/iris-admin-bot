@@ -61,10 +61,17 @@ class BoostCog(commands.Cog):
         if message.type not in _BOOST_MSG_TYPES:
             return
         member = await self._resolve_guild_member(message)
-        if member is not None and not member.bot:
-            await self._send_deduped_boost(member)
+        if member is None:
+            log.debug(f"Ignored boost system message {message.id} in {message.guild.name}: member could not be resolved.")
+            return
+        if member.bot:
+            return
+        await self._send_deduped_boost(member)
 
     async def handle_boost(self, member: discord.Member):
+        if not Config.BOOST.get("enabled", False):
+            log.debug(f"Boost notification skipped for {member.id} in {member.guild.name}: boost notifications disabled.")
+            return
         session = getattr(self.bot, "http_session", None)
         try:
             await NotificationService.send_notification(member, Config.BOOST, session=session)

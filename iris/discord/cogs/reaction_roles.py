@@ -8,6 +8,7 @@ import discord
 from discord.ext import commands
 
 from iris.config import Config, Messages, log
+from iris.discord.base import send_interaction_error
 from iris.ui.panels import build_reaction_role_panel_view, normalize_component_tree
 
 
@@ -61,10 +62,19 @@ class ReactionRolesCog(commands.Cog):
                 await interaction.user.add_roles(role)
                 await interaction.response.send_message(Messages.RR_ROLE_ADDED.format(role=role.name), ephemeral=True)
                 log.info(f"ReactionRoleButton: Added {role.name} to {interaction.user.display_name}")
+        except discord.Forbidden:
+            log.warning(
+                f"Forbidden: Could not manage reaction-role button '{custom_id}' for "
+                f"{interaction.user.display_name} ({interaction.user.id}) in {getattr(interaction.guild, 'name', 'DM')}."
+            )
+            await send_interaction_error(
+                interaction, Messages.RR_ERROR_GENERIC, context=f"reaction-role button '{custom_id}'"
+            )
         except Exception as e:
-            log.error(f"Error handling reaction role button '{custom_id}': {e}", exc_info=True)
-            if not interaction.response.is_done():
-                await interaction.response.send_message(Messages.RR_ERROR_GENERIC, ephemeral=True)
+            log.error(f"Error handling reaction role button '{custom_id}': {type(e).__name__}: {e}", exc_info=True)
+            await send_interaction_error(
+                interaction, Messages.RR_ERROR_GENERIC, context=f"reaction-role button '{custom_id}'"
+            )
 
     @staticmethod
     def _resolve_mappings(guild: discord.Guild | None, raw_mappings: list[dict]) -> list[dict]:
@@ -117,16 +127,25 @@ class ReactionRolesCog(commands.Cog):
             log.warning(f"ReactionRoles: Configured guild {Config.GUILD_ID} not found.")
             return
 
-        for idx, config_data in enumerate(Config.REACTION_ROLES):
+        bot_name = guild.me.display_name if guild.me else self.bot.user.name
+
+        seen_identifiers: set[str] = set()
+
+        async def _init_panel(idx: int, config_data: dict) -> None:
             try:
                 if config_data.get("enabled", True) is False:
-                    continue
+                    return
 
-                identifier = config_data.get("identifier", f"rr_menu_{idx}")
+                identifier = config_data.get("identifier")
+                if not isinstance(identifier, str) or not identifier.strip():
+                    raise ValueError(f"Reaction role config[{idx}] is missing a valid 'identifier'")
+                if identifier in seen_identifiers:
+                    raise ValueError(f"Duplicate reaction role identifier {identifier!r} at index {idx}")
+                seen_identifiers.add(identifier)
+
                 channel_id = config_data.get("channel_id")
                 if not channel_id:
-                    log.error(f"Reaction role config {identifier} is missing channel_id")
-                    continue
+                    raise ValueError(f"Reaction role config {identifier!r} is missing 'channel_id'")
 
                 channel = self.bot.get_channel(channel_id)
                 if not channel:
@@ -134,10 +153,9 @@ class ReactionRolesCog(commands.Cog):
                         channel = await self.bot.fetch_channel(channel_id)
                     except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
                         log.error(f"Channel {channel_id} for reaction role '{identifier}' is unreachable: {e}")
-                        continue
+                        return
 
                 mappings = self._resolve_mappings(guild, config_data.get("mappings", []))
-                bot_name = guild.me.display_name if guild.me else self.bot.user.name
                 view = build_reaction_role_panel_view(config_data, mappings, bot_name)
 
                 db_record = await self.db.reaction_roles.get_reaction_role_message(guild.id, identifier)
@@ -153,7 +171,7 @@ class ReactionRolesCog(commands.Cog):
                             log.error(
                                 f"Forbidden: Missing read_message_history in channel {channel_id} for reaction role '{identifier}'; skipping to avoid duplicate panel."
                             )
-                            continue
+                            return
                     else:
                         old_channel = self.bot.get_channel(saved_channel_id)
                         if old_channel:
@@ -161,7 +179,9 @@ class ReactionRolesCog(commands.Cog):
                                 old_msg = await old_channel.fetch_message(saved_message_id)
                                 await old_msg.delete()
                             except discord.NotFound:
-                                pass
+                                log.debug(
+                                    f"Previous reaction role message {saved_message_id} already deleted in channel {saved_channel_id}."
+                                )
                             except (discord.Forbidden, discord.HTTPException) as e:
                                 log.warning(
                                     f"Could not delete previous reaction role message {saved_message_id} in channel {saved_channel_id}: {e}"
@@ -180,12 +200,14 @@ class ReactionRolesCog(commands.Cog):
                         log.info(f"Updating existing reaction role message for {identifier}")
                         await message.edit(view=view)
 
-                if config_data.get("mode", "reactions") == "reactions":
+                if config_data["mode"] == "reactions":
                     await self._sync_reactions(message, mappings)
 
                 self._reaction_message_cache[(guild.id, message.id)] = mappings
             except Exception as e:
                 log.error(f"Error processing reaction role {idx}: {e}", exc_info=True)
+
+        await asyncio.gather(*(_init_panel(idx, cfg) for idx, cfg in enumerate(Config.REACTION_ROLES)))
 
     async def _handle_reaction(self, payload, add_role: bool):
         if not payload.guild_id:
@@ -195,6 +217,9 @@ class ReactionRolesCog(commands.Cog):
 
         mappings = self._reaction_message_cache.get((payload.guild_id, payload.message_id))
         if mappings is None:
+            log.debug(
+                f"Ignored reaction on uncached message {payload.message_id} in guild={payload.guild_id}."
+            )
             return
 
         guild = self.bot.get_guild(payload.guild_id)
@@ -219,13 +244,18 @@ class ReactionRolesCog(commands.Cog):
                 break
 
         if not matched_mapping:
+            log.debug(
+                f"Ignored unmapped reaction '{payload.emoji}' on panel message {payload.message_id} in {guild.name}."
+            )
             return
 
         role_id = matched_mapping.get("role_id")
         if not role_id:
+            log.warning(f"Reaction mapping for '{payload.emoji}' on message {payload.message_id} has no resolved role_id.")
             return
         role = guild.get_role(role_id)
         if not role:
+            log.warning(f"ReactionRole: target role {role_id} not found in {guild.name} ({guild.id}).")
             return
 
         try:

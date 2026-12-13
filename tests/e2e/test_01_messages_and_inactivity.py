@@ -5,7 +5,7 @@ import datetime
 from iris.config import Config
 from iris.discord.cogs.events import EventsCog
 from iris.services.activity import ActivityProcessor
-from tests.e2e.harness import FakeMessage
+from tests.e2e.fakes import FakeMessage
 
 
 async def test_scenario_01_text_plus_media_awards_combined_points_atomically(e2e_env):

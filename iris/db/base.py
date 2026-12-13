@@ -4,8 +4,13 @@ from typing import Callable
 
 
 class BaseRepository:
-    def __init__(self, get_pool: Callable):
+    def __init__(self, get_pool: Callable, on_activity_mutated: Callable[[int], None] | None = None):
         self._get_pool = get_pool
+        self._on_activity_mutated = on_activity_mutated
+
+    def _notify_activity_mutated(self, guild_id: int) -> None:
+        if self._on_activity_mutated is not None:
+            self._on_activity_mutated(guild_id)
 
     @property
     def pool(self):

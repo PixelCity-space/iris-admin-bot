@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 
 from iris.config import Config, Messages, get_feedback, log
-from iris.discord.base import IrisCog
+from iris.discord.base import IrisCog, send_interaction_error
 from iris.discord.checks import is_owner_slash
 from iris.rendering.charts import draw_peak_heatmap, draw_voice_usage_bars, render_chart_async
 from iris.services.exporter import ServerExporter
@@ -139,7 +139,7 @@ class ReportsCog(IrisCog):
             await interaction.followup.send(embed=embed, file=file, ephemeral=True)
         except Exception as e:
             log.error(f"Error in /export command (section={section}): {e}", exc_info=True)
-            await interaction.followup.send(get_feedback("ERR_GENERIC", e=e), ephemeral=True)
+            await send_interaction_error(interaction, get_feedback("ERR_GENERIC", e=e), context=f"/export (section={section})")
 
     @app_commands.command(name="server-analysis", description=Messages.CMD_SERVER_ANALYSIS_DESC)
     @app_commands.describe(
@@ -162,92 +162,105 @@ class ReportsCog(IrisCog):
     @app_commands.checks.cooldown(1, 15.0, key=lambda i: (i.guild_id, i.user.id))
     async def server_analysis(self, interaction: discord.Interaction, type: str, timeframe: str):
         await interaction.response.defer(ephemeral=True)
+        try:
+            days = int(timeframe) if timeframe != "alltime" else None
+            tf_name = timeframe if timeframe == "alltime" else f"{timeframe}d"
 
-        days = int(timeframe) if timeframe != "alltime" else None
-        tf_name = timeframe if timeframe == "alltime" else f"{timeframe}d"
+            cached = self._get_cached_analysis(interaction.guild_id, type, days)
+            if cached is not None:
+                log.debug(f"/server-analysis cache HIT: guild={interaction.guild_id}, type={type}, days={days}")
+                png_bytes, fname = cached
+                await interaction.followup.send(file=discord.File(fp=io.BytesIO(png_bytes), filename=fname))
+                return
+            log.debug(f"/server-analysis cache MISS: guild={interaction.guild_id}, type={type}, days={days}")
 
-        cached = self._get_cached_analysis(interaction.guild_id, type, days)
-        if cached is not None:
-            png_bytes, fname = cached
-            await interaction.followup.send(file=discord.File(fp=io.BytesIO(png_bytes), filename=fname))
-            return
+            if type == "peak":
+                data = await self.db.analytics.get_peak_activity_raw(interaction.guild_id, days)
+                if not data:
+                    await interaction.followup.send(Messages.LB_EMPTY)
+                    return
 
-        if type == "peak":
-            data = await self.db.analytics.get_peak_activity_raw(interaction.guild_id, days)
-            if not data:
-                await interaction.followup.send(Messages.LB_EMPTY)
+                day_names = [getattr(Messages, f"DAY_{i}") for i in range(7)]
+                buf = await render_chart_async(
+                    draw_peak_heatmap,
+                    data,
+                    Messages.CHART_PEAK_TITLE.format(tf=tf_name),
+                    Messages.CHART_X_HOUR,
+                    Messages.CHART_Y_DAY,
+                    day_names,
+                    cbar_label=Messages.VIS_EVENTS,
+                )
+                self._store_cached_analysis(interaction.guild_id, type, days, buf.getvalue(), "peak_heatmap.png")
+                await interaction.followup.send(file=discord.File(fp=buf, filename="peak_heatmap.png"))
                 return
 
-            day_names = [getattr(Messages, f"DAY_{i}") for i in range(7)]
+            def _chan_name(cid: int, prefix: str = "") -> str:
+                ch = interaction.guild.get_channel(cid)
+                return f"{prefix}{ch.name}" if ch else (f"#{cid}" if prefix else Messages.UNKNOWN_CHANNEL.format(id=cid))
+
+            def _member_name(uid: int) -> str:
+                m = interaction.guild.get_member(uid)
+                return m.display_name if m else Messages.LB_UNKNOWN_USER.format(id=uid)
+
+            bar_specs = {
+                "voice": (
+                    self.db.analytics.get_voice_usage_raw,
+                    lambda cid, mins: (_chan_name(cid), mins),
+                    Messages.CHART_VOICE_TITLE.format(tf=tf_name),
+                    Messages.CHART_Y_MINUTES,
+                    Messages.FIELD_CHANNEL,
+                    "voice_bars.png",
+                    Messages.VIS_MIN_SUFFIX,
+                ),
+                "dedication": (
+                    self.db.analytics.get_top_average_voice_duration,
+                    lambda uid, avg_mins: (_member_name(uid), avg_mins),
+                    Messages.CHART_DEDICATION_TITLE.format(tf=tf_name),
+                    Messages.CHART_X_MIN_SESSION,
+                    Messages.FIELD_NAME,
+                    "dedication_bars.png",
+                    Messages.VIS_MIN_SUFFIX,
+                ),
+                "text_channels": (
+                    self.db.analytics.get_channel_activity_raw,
+                    lambda cid, total: (_chan_name(cid, prefix="#"), total),
+                    Messages.CHART_CHANNEL_TITLE.format(tf=tf_name),
+                    Messages.CHART_Y_MESSAGES,
+                    Messages.FIELD_CHANNEL,
+                    "channel_bars.png",
+                    "",
+                ),
+            }
+            spec = bar_specs.get(type)
+            if not spec:
+                log.warning(f"Unknown server-analysis type '{type}' requested in guild {interaction.guild_id}.")
+                await interaction.followup.send(get_feedback("ERR_GENERIC", e=f"Unknown analysis type: {type}"), ephemeral=True)
+                return
+
+            fetcher, mapper, title, x_lbl, y_lbl, fname, suffix = spec
+            raw_data = await fetcher(interaction.guild_id, days)
+            if not raw_data:
+                await interaction.followup.send(Messages.LB_EMPTY)
+                return
             buf = await render_chart_async(
-                draw_peak_heatmap,
-                data,
-                Messages.CHART_PEAK_TITLE.format(tf=tf_name),
-                Messages.CHART_X_HOUR,
-                Messages.CHART_Y_DAY,
-                day_names,
-                cbar_label=Messages.VIS_EVENTS,
+                draw_voice_usage_bars,
+                [mapper(k, v) for k, v in raw_data],
+                title,
+                x_lbl,
+                y_lbl,
+                min_suffix=suffix,
             )
-            self._store_cached_analysis(interaction.guild_id, type, days, buf.getvalue(), "peak_heatmap.png")
-            await interaction.followup.send(file=discord.File(fp=buf, filename="peak_heatmap.png"))
-            return
-
-        def _chan_name(cid: int, prefix: str = "") -> str:
-            ch = interaction.guild.get_channel(cid)
-            return f"{prefix}{ch.name}" if ch else (f"#{cid}" if prefix else Messages.UNKNOWN_CHANNEL.format(id=cid))
-
-        def _member_name(uid: int) -> str:
-            m = interaction.guild.get_member(uid)
-            return m.display_name if m else Messages.LB_UNKNOWN_USER.format(id=uid)
-
-        bar_specs = {
-            "voice": (
-                self.db.analytics.get_voice_usage_raw,
-                lambda cid, mins: (_chan_name(cid), mins),
-                Messages.CHART_VOICE_TITLE.format(tf=tf_name),
-                Messages.CHART_Y_MINUTES,
-                Messages.FIELD_CHANNEL,
-                "voice_bars.png",
-                Messages.VIS_MIN_SUFFIX,
-            ),
-            "dedication": (
-                self.db.analytics.get_top_average_voice_duration,
-                lambda uid, avg_mins: (_member_name(uid), avg_mins),
-                Messages.CHART_DEDICATION_TITLE.format(tf=tf_name),
-                Messages.CHART_X_MIN_SESSION,
-                Messages.FIELD_NAME,
-                "dedication_bars.png",
-                Messages.VIS_MIN_SUFFIX,
-            ),
-            "text_channels": (
-                self.db.analytics.get_channel_activity_raw,
-                lambda cid, total: (_chan_name(cid, prefix="#"), total),
-                Messages.CHART_CHANNEL_TITLE.format(tf=tf_name),
-                Messages.CHART_Y_MESSAGES,
-                Messages.FIELD_CHANNEL,
-                "channel_bars.png",
-                "",
-            ),
-        }
-        spec = bar_specs.get(type)
-        if not spec:
-            return
-
-        fetcher, mapper, title, x_lbl, y_lbl, fname, suffix = spec
-        raw_data = await fetcher(interaction.guild_id, days)
-        if not raw_data:
-            await interaction.followup.send(Messages.LB_EMPTY)
-            return
-        buf = await render_chart_async(
-            draw_voice_usage_bars,
-            [mapper(k, v) for k, v in raw_data],
-            title,
-            x_lbl,
-            y_lbl,
-            min_suffix=suffix,
-        )
-        self._store_cached_analysis(interaction.guild_id, type, days, buf.getvalue(), fname)
-        await interaction.followup.send(file=discord.File(fp=buf, filename=fname))
+            self._store_cached_analysis(interaction.guild_id, type, days, buf.getvalue(), fname)
+            await interaction.followup.send(file=discord.File(fp=buf, filename=fname))
+        except Exception as e:
+            log.error(
+                f"Error in /server-analysis (type={type}, timeframe={timeframe}, guild={interaction.guild_id}): "
+                f"{e.__class__.__name__}: {e}",
+                exc_info=True,
+            )
+            await send_interaction_error(
+                interaction, get_feedback("ERR_GENERIC", e=e), context="/server-analysis"
+            )
 
 
 async def setup(bot):

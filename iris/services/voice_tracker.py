@@ -61,7 +61,7 @@ class VoiceTracker:
             is_qualified=is_qual,
         )
         await self.db.voice.start_voice_session(
-            main_id, guild_id, channel_id, now, tier, is_streaming, stream_name
+            main_id, guild_id, channel_id, now, tier, is_streaming, stream_name, is_qualified=is_qual
         )
         log.debug(
             f"Voice session started: main={main_id}, guild={guild_id}, channel={channel_id}, tier={tier}, stream={is_streaming}"
@@ -113,6 +113,10 @@ class VoiceTracker:
         is_qual: bool,
         member_for_award: discord.Member | None = None,
     ) -> None:
+        basic_role = guild.get_role(Config.BASIC_MEMBER_ROLE_ID) if (is_qual and member_for_award is not None and Config.BASIC_MEMBER_THRESHOLD_MINS > 0) else None
+        needs_award_check = basic_role is not None and basic_role not in member_for_award.roles
+        tx_stats: dict | None = {} if needs_award_check else None
+
         mins = await self.db.voice.finalize_voice_session_tx(
             main_id,
             guild.id,
@@ -123,6 +127,7 @@ class VoiceTracker:
             stream_name,
             is_qual,
             overlap_fn=lambda start: self._collect_overlaps(main_id, guild, channel_id, start, now),
+            out_stats=tx_stats,
         )
         if mins is None:
             log.debug(f"finalize_session skipped: no active DB session for main={main_id} in {guild.name}")
@@ -130,10 +135,15 @@ class VoiceTracker:
         if mins <= 0:
             log.debug(f"finalize_session ignored non-positive duration ({mins:.3f}m) for main={main_id}")
             return
-        if is_qual and member_for_award is not None and Config.BASIC_MEMBER_THRESHOLD_MINS > 0:
-            basic_role = guild.get_role(Config.BASIC_MEMBER_ROLE_ID)
-            if basic_role and basic_role not in member_for_award.roles:
-                await self.inactivity.check_basic_member_award(member_for_award)
+        log.debug(
+            f"Voice session finalized: main={main_id}, guild={guild.id}, channel={channel_id}, "
+            f"mins={mins:.2f}, mult={mult}, qualified={is_qual}, stream={is_streaming}"
+        )
+        if needs_award_check:
+            await self.inactivity.check_basic_member_award(
+                member_for_award,
+                qualified_minutes=tx_stats.get("qualified_voice_minutes"),
+            )
 
     async def reconcile_guild_on_ready(
         self,
@@ -192,7 +202,7 @@ class VoiceTracker:
                         is_qualified=is_qual,
                     )
                     sessions_to_start.append(
-                        (main_id, guild.id, active_channel.id, now, tier, is_streaming, stream_name)
+                        (main_id, guild.id, active_channel.id, now, tier, is_streaming, stream_name, is_qual)
                     )
 
             elif session_key in db_sessions and session_key not in handled_keys:
@@ -217,7 +227,7 @@ class VoiceTracker:
                                 sess_data["multiplier"],
                                 bool(sess_data["is_streaming"]),
                                 sess_data.get("stream_name"),
-                                prev.is_qualified if prev else False,
+                                prev.is_qualified if prev else bool(sess_data["is_qualified"]),
                             )
                         )
                     )
@@ -274,7 +284,7 @@ class VoiceTracker:
         m_now = utc_now()
         sem = asyncio.Semaphore(5)
 
-        async def _apply_transition(item):
+        async def _finalize_transition(item):
             m_key, m_main_id, other, prev_sess, m_new_tier, m_new_stream, m_new_sname, m_new_qual = item
             async with sem:
                 await self.finalize_session(
@@ -288,19 +298,18 @@ class VoiceTracker:
                     prev_sess.is_qualified,
                     member_for_award=other,
                 )
-                await self._start_tracking(
-                    m_key,
-                    m_main_id,
-                    guild.id,
-                    channel.id,
-                    m_now,
-                    m_new_tier,
-                    m_new_stream,
-                    m_new_sname,
-                    m_new_qual,
+                self.active_sessions[m_key] = VoiceSession(
+                    started_at=m_now,
+                    multiplier=m_new_tier,
+                    is_streaming=bool(m_new_stream),
+                    stream_name=m_new_sname,
+                    is_qualified=m_new_qual,
                 )
+            return (m_main_id, guild.id, channel.id, m_now, m_new_tier, m_new_stream, m_new_sname, m_new_qual)
 
-        await asyncio.gather(*(_apply_transition(item) for item in transitions))
+        start_records = await asyncio.gather(*(_finalize_transition(item) for item in transitions))
+        if start_records:
+            await self.db.voice.start_voice_sessions_batch(list(start_records))
 
     async def handle_voice_state_update(self, member: discord.Member, before, after) -> None:
         if member.bot:

@@ -10,7 +10,7 @@ from iris.discord.cogs.admin import AdminCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
 from iris.discord.cogs.reports import ReportsCog
-from tests.e2e.harness import FakeInteraction
+from tests.e2e.fakes import FakeInteraction
 
 
 async def test_scenario_83_member_leave_embed_mode_interpolates_without_pillow(e2e_env, monkeypatch):
@@ -178,7 +178,8 @@ async def test_scenario_88_server_analysis_bar_charts_and_empty_period_notice(e2
     import datetime
     now = datetime.datetime.now(datetime.timezone.utc)
     await db.archive.insert_message(1, guild.id, refs["general"].id, alice.id, alice.name, False, "hello", "", now)
-    await db.voice.log_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=20), now, 20.0)
+    await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=20), 2.0, False, None)
+    await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, 2.0, False, None, True)
 
     for chart_type, fname in [("voice", "voice_bars.png"), ("dedication", "dedication_bars.png"), ("text_channels", "channel_bars.png")]:
         inter = FakeInteraction(guild, alice)

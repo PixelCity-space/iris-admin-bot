@@ -1,0 +1,72 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Iris Bot Core Configuration (config/bot.json)",
+    "type": "object",
+    "required": ["channels", "roles", "ui"],
+    "properties": {
+        "channels": {
+            "type": "object",
+            "required": ["guild_id"],
+            "properties": {
+                "guild_id": { "type": "integer", "minimum": 1, "description": "Primary Discord Guild (Server) ID." },
+                "admin_id": { "type": "integer", "minimum": 0, "description": "Text channel ID allowed for !sync_iris and !clear_commands_iris (0 = any channel)." },
+                "afk_id": { "type": "integer", "minimum": 0, "description": "Voice AFK channel ID where voice points are disabled." },
+                "excluded": { "type": "array", "items": { "type": "integer" }, "description": "Channel IDs excluded from message and reaction scoring." }
+            }
+        },
+        "roles": {
+            "type": "object",
+            "properties": {
+                "stage_1_id": { "type": "integer", "minimum": 0, "description": "Role ID assigned to inactive members after stage_1_days (0 allowed if role_sync.stage_1 is set)." },
+                "stage_2_id": { "type": "integer", "minimum": 0, "description": "Role ID assigned temporarily when a Stage 1 member returns (0 allowed if role_sync.stage_2 is set)." },
+                "basic_member_role_id": { "type": "integer", "minimum": 0, "description": "Role ID granted once qualified voice minutes reach basic_member_time_threshold_minutes." },
+                "elite_exclude_role_id": { "type": "integer", "minimum": 0, "description": "Role ID excluded from winning weekly Spotlight Elites." },
+                "basic_member_excluded_roles": { "type": "array", "items": { "type": "integer" }, "description": "Role IDs that exempt a member from receiving Basic Member." },
+                "role_sync": {
+                    "type": "object",
+                    "description": "Optional auto-create & auto-rename specs for stage_1, stage_2, and basic_member.",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "name": { "type": "string" },
+                            "color": { "type": "string" }
+                        }
+                    }
+                }
+            }
+        },
+        "ui": {
+            "type": "object",
+            "properties": {
+                "prefix": { "type": "string", "description": "Prefix for admin fallback commands (e.g. '!')." },
+                "suffix": { "type": "string", "description": "Suffix appended to prefix admin commands (e.g. '_iris')." },
+                "leaderboard_limit": { "type": "integer", "minimum": 1, "description": "Number of rows shown on /top leaderboards." },
+                "report_log_limit": { "type": "integer", "minimum": 1, "description": "Max history rows fetched per section in /export logs." },
+                "default_games": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Case-insensitive activity name substring -> Discord role suffix." },
+                "color_primary": { "type": "string" },
+                "color_success": { "type": "string" },
+                "color_warning": { "type": "string" },
+                "color_danger": { "type": "string" },
+                "color_accent": { "type": "string" },
+                "language": { "type": "string", "enum": ["en", "hu"], "description": "Active locale code matching config/locales/<lang>.json." },
+                "default_stream_name": { "type": "string", "description": "Fallback stream label when streaming without a playing activity." },
+                "game_role_prefix": { "type": "string", "description": "Prefix prepended to auto-assigned game role names (empty disables unconfigured game roles)." },
+                "presence_rotation_minutes": { "type": "integer", "minimum": 1, "description": "Interval between bot Discord presence rotations." },
+                "presence_rotation": { "type": "array", "items": { "type": "string", "enum": ["stats", "elites", "games", "sassy"] }, "description": "Ordered list of presence categories to rotate." }
+            }
+        },
+        "media": {
+            "type": "object",
+            "properties": {
+                "patterns": { "type": "array", "items": { "type": "string" }, "description": "Case-insensitive regex patterns treated as media links." }
+            }
+        },
+        "user_mapping": {
+            "type": "object",
+            "additionalProperties": { "type": "integer" },
+            "description": "Single-hop map of '<alt_user_id>': <main_user_id>."
+        }
+    }
+}
+

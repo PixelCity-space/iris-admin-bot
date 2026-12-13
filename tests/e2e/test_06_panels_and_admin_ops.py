@@ -10,7 +10,7 @@ from iris.discord.cogs.admin import AdminCog
 from iris.discord.cogs.presence import PresenceCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
 from iris.discord.cogs.reports import ReportsCog
-from tests.e2e.harness import FakeInteraction
+from tests.e2e.fakes import FakeInteraction
 
 
 async def test_scenario_40_reaction_role_panels_edit_existing_or_recreate_missing(e2e_env, monkeypatch):
@@ -139,13 +139,13 @@ async def test_scenario_44_export_section_filter_skips_unrelated_queries(e2e_env
     owner = guild.add_member(1, "owner")
 
     calls = {"activity": 0, "voice": 0}
-    orig_act = db.activity.get_all_guild_data
+    orig_act = db.activity.get_guild_export_users
 
     async def spy_act(*a, **kw):
         calls["activity"] += 1
         return await orig_act(*a, **kw)
 
-    monkeypatch.setattr(db.activity, "get_all_guild_data", spy_act)
+    monkeypatch.setattr(db.activity, "get_guild_export_users", spy_act)
 
     cog = ReportsCog(bot)
     inter = FakeInteraction(guild, owner)

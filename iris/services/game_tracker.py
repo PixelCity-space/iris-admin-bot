@@ -4,6 +4,7 @@ import discord
 
 from iris.config import Config, log
 from iris.discord.members import get_linked_accounts
+from iris.discord.role_sync import safe_edit_member_roles
 from iris.utils import ensure_utc, utc_now
 
 
@@ -73,6 +74,7 @@ class GameTracker:
         log_immediately: bool = True,
     ) -> bool:
         if not self._is_role_eligible_game(game):
+            log.debug(f"Skipping auto-role for non-eligible game '{game}' (guild={member.guild.id}, main={main_id}).")
             return False
         role = roles_by_name.get(game) if roles_by_name is not None else discord.utils.get(member.guild.roles, name=game)
         if not role:
@@ -88,15 +90,10 @@ class GameTracker:
 
         for target in members:
             if role not in target.roles:
-                try:
-                    await target.add_roles(role)
+                if await safe_edit_member_roles(target, add=(role,), role_label="game role"):
                     log.info(f"Assigned {game} to {target.name}")
                     if log_immediately:
                         await self.db.history.log_role(main_id, member.guild.id, game, action="ADDED")
-                except discord.Forbidden:
-                    log.warning(
-                        f"Forbidden: Could not assign game role '{game}' to {target.display_name} ({target.id}) in {member.guild.name}."
-                    )
         return True
 
     async def _stop_session(self, main_id: int, guild_id: int, game_name: str, is_spotify: bool = False) -> None:
@@ -106,10 +103,14 @@ class GameTracker:
             start_time = self.active_sessions.pop(key)
 
         if not start_time:
+            log.debug(
+                f"Ignoring stop_session for '{game_name}' (main={main_id}, guild={guild_id}): no active start_time."
+            )
             return
 
         duration = (utc_now() - ensure_utc(start_time)).total_seconds() / 60
         if duration <= 0.1:
+            log.debug(f"Ignored short session ({duration:.2f}m) for main={main_id}, game='{game_name}' in guild={guild_id}.")
             return
 
         if is_spotify:
@@ -118,44 +119,6 @@ class GameTracker:
         else:
             await self.db.games.add_game_minutes(main_id, guild_id, game_name, duration)
             log.info(f"Logged {duration:.2f}m of {game_name} for Main ID {main_id}")
-
-    async def sync_member_games(self, member: discord.Member) -> None:
-        """Idempotently sync a member's active game presence (safe on gateway reconnect)."""
-        if member.bot or not member.guild:
-            return
-
-        main_id = Config.get_main_id(member.id)
-        now = utc_now()
-        current_games = self._get_games(member)
-
-        # Reconcile games this member is no longer playing after a reconnect.
-        stale_keys = [
-            key
-            for key, players in self.active_players.items()
-            if key[0] == main_id and key[1] == member.guild.id and key[2] not in current_games and member.id in players
-        ]
-        for key in stale_keys:
-            players = self.active_players[key]
-            players.discard(member.id)
-            if not players:
-                self.active_players.pop(key, None)
-                await self._stop_session(main_id, member.guild.id, key[2], is_spotify=False)
-
-        for game in current_games:
-            key = (main_id, member.guild.id, game)
-            players = self.active_players.setdefault(key, set())
-            if member.id in players:
-                continue
-            players.add(member.id)
-
-            if len(players) == 1:
-                if key not in self.active_sessions:
-                    self.active_sessions[key] = now
-                    await self.db.games.start_game_session(main_id, member.guild.id, game, now)
-
-                bot_assigned = await self._assign_game_role(member, main_id, game, [member])
-                if bot_assigned:
-                    await self.db.games.update_game_activity(main_id, member.guild.id, game, bot_assigned=True)
 
     async def sync_guild_games_on_ready(self, guild: discord.Guild, human_members: list[discord.Member]) -> None:
         """Batch-reconcile all guild members' game sessions and roles on startup/reconnect."""
@@ -180,7 +143,19 @@ class GameTracker:
                 stale_stops.append((main_id, gid, game))
 
         if stale_stops:
-            await asyncio.gather(*(self._stop_session(mid, gid, game, is_spotify=False) for mid, gid, game in stale_stops))
+            ended = await self.db.games.end_game_sessions_batch(stale_stops)
+            minute_records: list[tuple[int, int, str, float]] = []
+            for key in stale_stops:
+                start_time = ended.get(key)
+                if key in self.active_sessions:
+                    start_time = self.active_sessions.pop(key)
+                if not start_time:
+                    continue
+                duration = (now - ensure_utc(start_time)).total_seconds() / 60
+                if duration > 0.1:
+                    minute_records.append((key[0], key[1], key[2], duration))
+            if minute_records:
+                await self.db.games.add_game_minutes_batch(minute_records)
 
         sessions_to_start: list[tuple[int, int, str, object]] = []
         role_assignments: list[tuple[discord.Member, int, str]] = []
@@ -201,7 +176,8 @@ class GameTracker:
 
         if role_assignments:
             roles_by_name = {r.name: r for r in guild.roles}
-            sem = asyncio.Semaphore(5)
+            sem = asyncio.Semaphore(3)
+            pace_delay = 0.05 if len(role_assignments) > 10 else 0.0
 
             async def _assign_guarded(m_obj: discord.Member, mid: int, game_name: str):
                 async with sem:
@@ -213,6 +189,8 @@ class GameTracker:
                         roles_by_name=roles_by_name,
                         log_immediately=False,
                     )
+                    if assigned and pace_delay:
+                        await asyncio.sleep(pace_delay)
                 return (mid, guild.id, game_name, True) if assigned else None
 
             results = await asyncio.gather(*(_assign_guarded(m_obj, mid, g) for m_obj, mid, g in role_assignments))
@@ -239,6 +217,7 @@ class GameTracker:
                 now = utc_now()
                 self.active_sessions[key] = now
                 await self.db.games.start_game_session(main_id, after.guild.id, "Spotify", now)
+                log.debug(f"Started Spotify session: main={main_id}, guild={after.guild.id}")
 
         if before_spotify and not after_spotify:
             await self._stop_session(main_id, after.guild.id, "Spotify", is_spotify=True)
@@ -255,6 +234,7 @@ class GameTracker:
                     now = utc_now()
                     self.active_sessions[key] = now
                     await self.db.games.start_game_session(main_id, after.guild.id, game, now)
+                    log.debug(f"Started game session: main={main_id}, guild={after.guild.id}, game='{game}'")
 
                 linked_members = get_linked_accounts(after.guild, main_id, after)
                 bot_assigned = await self._assign_game_role(after, main_id, game, linked_members)
@@ -296,18 +276,13 @@ class GameTracker:
                     return
                 if role in member.roles:
                     async with sem:
-                        try:
-                            await member.remove_roles(role)
+                        if await safe_edit_member_roles(member, remove=(role,), role_label="inactive game role"):
                             log.info(
                                 f"Removed inactive role {role_name} from {member.name} "
                                 f"({Config.INACTIVE_GAME_DAYS} days inactivity)"
                             )
                             removals_to_db.append((uid, guild.id, role_name))
                             role_logs.append((uid, guild.id, role_name, "REMOVED"))
-                        except discord.Forbidden:
-                            log.warning(
-                                f"Forbidden: Could not remove inactive game role '{role_name}' from {member.display_name} ({member.id}) in {guild.name}."
-                            )
 
             await asyncio.gather(*(_remove_one(uid, role_name) for uid, role_name in inactive))
             if removals_to_db:

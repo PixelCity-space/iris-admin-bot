@@ -31,6 +31,10 @@ class AdminCog(IrisCog):
     @is_owner_prefix()
     async def sync_prefix(self, ctx: commands.Context, spec: str | None = None):
         if Config.ADMIN_CHANNEL_ID != 0 and ctx.channel.id != Config.ADMIN_CHANNEL_ID:
+            log.warning(
+                f"Blocked prefix sync by {ctx.author} ({ctx.author.id}) in disallowed channel {ctx.channel.id} "
+                f"(expected {Config.ADMIN_CHANNEL_ID})."
+            )
             await ctx.send(Messages.ERR_ADMIN_ONLY.format(id=Config.ADMIN_CHANNEL_ID))
             return
         await ctx.send(await self._sync_tree(ctx.guild, spec))
@@ -41,6 +45,10 @@ class AdminCog(IrisCog):
     @is_owner_prefix()
     async def clear_commands_prefix(self, ctx: commands.Context):
         if Config.ADMIN_CHANNEL_ID != 0 and ctx.channel.id != Config.ADMIN_CHANNEL_ID:
+            log.warning(
+                f"Blocked prefix clear_commands by {ctx.author} ({ctx.author.id}) in disallowed channel {ctx.channel.id} "
+                f"(expected {Config.ADMIN_CHANNEL_ID})."
+            )
             await ctx.send(Messages.ERR_ADMIN_ONLY.format(id=Config.ADMIN_CHANNEL_ID))
             return
 

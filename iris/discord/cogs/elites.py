@@ -4,10 +4,14 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, Messages, get_feedback, log
-from iris.discord.base import IrisCog
+from iris.discord.base import IrisCog, send_interaction_error
 from iris.services.elites import ElitesService
-from iris.ui.spotlight import build_personal_progress_lines, get_category_labels
-from iris.ui.views import ModernEliteLogView, ModernElitesView
+from iris.ui.spotlight import (
+    ModernEliteLogView,
+    ModernElitesView,
+    build_personal_progress_lines,
+    get_category_labels,
+)
 from iris.utils import utc_now
 
 
@@ -45,9 +49,6 @@ class ElitesCog(IrisCog):
     async def before_weekly_elites_task(self):
         await self.bot.wait_until_ready()
 
-    async def _run_elite_logic(self, guild: discord.Guild) -> None:
-        await self.service.run_weekly_elites(guild, now=utc_now())
-
     async def _build_weekly_view(self, guild: discord.Guild, user_id: int) -> ModernElitesView:
         now = utc_now()
         elite_data, user_stats, own_wins, runner_ups, role_ids = await self.service.get_weekly_standings_data(
@@ -79,6 +80,7 @@ class ElitesCog(IrisCog):
     async def elites(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         try:
+            log.debug(f"/elites invoked by {interaction.user.id} in guild={interaction.guild_id}")
             view = await self._build_weekly_view(interaction.guild, interaction.user.id)
             await interaction.followup.send(
                 view=view,
@@ -86,8 +88,8 @@ class ElitesCog(IrisCog):
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except Exception as e:
-            log.error(f"Error in elites command: {e}", exc_info=True)
-            await interaction.followup.send(get_feedback("ERR_GENERIC", e=e), ephemeral=True)
+            log.error(f"Error in /elites command (user={interaction.user.id}, guild={interaction.guild_id}): {e}", exc_info=True)
+            await send_interaction_error(interaction, get_feedback("ERR_GENERIC", e=e), context="/elites")
 
     @commands.Cog.listener()
     async def on_interaction(self, interaction: discord.Interaction):
@@ -99,6 +101,12 @@ class ElitesCog(IrisCog):
 
         tab = custom_id.split(":", 1)[1]
         if tab not in ("weekly", "leaderboard"):
+            log.warning(f"Unknown elites tab '{tab}' in custom_id '{custom_id}' (guild={interaction.guild_id})")
+            await send_interaction_error(
+                interaction,
+                get_feedback("ERR_GENERIC", e=f"Unknown tab: {tab}"),
+                context=f"elites tab '{custom_id}'",
+            )
             return
         try:
             await interaction.response.defer()
@@ -112,14 +120,7 @@ class ElitesCog(IrisCog):
             )
         except Exception as e:
             log.error(f"Error handling elites tab '{tab}': {e}", exc_info=True)
-            try:
-                msg = get_feedback("ERR_GENERIC", e=e)
-                if interaction.response.is_done():
-                    await interaction.followup.send(msg, ephemeral=True)
-                else:
-                    await interaction.response.send_message(msg, ephemeral=True)
-            except discord.HTTPException as resp_err:
-                log.warning(f"Failed to send elites error response for '{custom_id}': {resp_err}")
+            await send_interaction_error(interaction, get_feedback("ERR_GENERIC", e=e), context=f"elites tab '{custom_id}'")
 
 
 async def setup(bot):

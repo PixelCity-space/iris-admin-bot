@@ -82,7 +82,9 @@ def build_reaction_role_panel_view(
     else:
         container.add_item(TextDisplay(content_text))
 
-    mode = config_data.get("mode", "reactions")
+    mode = config_data.get("mode")
+    if mode not in ("reactions", "buttons"):
+        raise ValueError(f"Unsupported reaction role panel mode: {mode!r} (expected 'reactions' or 'buttons')")
     show_list = config_data.get("show_list", True)
     list_quote = config_data.get("list_quote", True)
     list_prefix = config_data.get("list_prefix", "▪️")
@@ -99,7 +101,7 @@ def build_reaction_role_panel_view(
             if lines:
                 quote_prefix = ">>> " if list_quote else ""
                 container.add_item(TextDisplay(quote_prefix + "\n".join(lines)))
-    elif mode == "buttons":
+    else:
         row_size = min(max(int(config_data.get("row_size", 5)), 1), 5)
         current_row = ActionRow()
         for m_idx, mapping in enumerate(mappings):
@@ -109,8 +111,13 @@ def build_reaction_role_panel_view(
             if m_idx > 0 and m_idx % row_size == 0:
                 container.add_item(current_row)
                 current_row = ActionRow()
-            style_str = mapping.get("style", "secondary").lower()
-            style = BUTTON_STYLE_MAP.get(style_str, discord.ButtonStyle.secondary)
+            raw_style = mapping.get("style")
+            style_str = (raw_style if raw_style is not None else "secondary").lower()
+            if style_str not in BUTTON_STYLE_MAP:
+                raise ValueError(
+                    f"Unsupported button style {style_str!r} for role {role_id} in panel {config_data.get('identifier')!r}"
+                )
+            style = BUTTON_STYLE_MAP[style_str]
             current_row.add_item(
                 ReactionRoleButton(
                     role_id=role_id,

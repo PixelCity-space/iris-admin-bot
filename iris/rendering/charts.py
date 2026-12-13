@@ -41,7 +41,6 @@ def _figure_to_bytes(fig: Figure, dpi: int = 150, **savefig_kwargs) -> io.BytesI
     """Render an OO Matplotlib Figure to an in-memory PNG BytesIO without touching global pyplot state."""
     FigureCanvasAgg(fig)
     buf = io.BytesIO()
-    fig.tight_layout()
     fig.savefig(buf, format="png", dpi=dpi, **savefig_kwargs)
     fig.clear()
     buf.seek(0)
@@ -71,7 +70,7 @@ def draw_peak_heatmap(data, title, x_label, y_label, day_names, cbar_label="Even
     matrix = [grid[i] for i in mon_sun_indices]
     y_labels = [day_names[i] for i in mon_sun_indices]
 
-    fig = Figure(figsize=(14, 7))
+    fig = Figure(figsize=(14, 7), layout="constrained")
     ax = fig.add_subplot(111)
     im = ax.imshow(matrix, cmap="magma", aspect="auto", vmin=0, vmax=100 if max_count > 0 else 1)
     fig.colorbar(im, ax=ax, label=cbar_label)
@@ -118,7 +117,7 @@ def draw_voice_usage_bars(data, title, x_label, y_label, min_suffix="m") -> io.B
     count = len(channels)
     colors = [cmap(0.15 + 0.7 * (i / max(1, count - 1))) for i in range(count)]
 
-    fig = Figure(figsize=(12, 6))
+    fig = Figure(figsize=(12, 6), layout="constrained")
     ax = fig.add_subplot(111)
     bars = ax.barh(channels, minutes, color=colors)
     ax.invert_yaxis()
@@ -161,12 +160,14 @@ def draw_user_activity_chart(
     dates = tuple(d.strftime("%m-%d") if hasattr(d, "strftime") else str(d)[5:10] for d, _, _ in data)
     points = tuple(round(float(p or 0), 2) for _, p, _ in data)
     voice = tuple(round(float(v or 0), 2) for _, _, v in data)
-    cache_key = ("user_activity", dates, points, voice, title, points_label, voice_label, y_points_label, y_voice_label)
+    cache_points = tuple(round(p) for p in points)
+    cache_voice = tuple(round(v) for v in voice)
+    cache_key = ("user_activity", dates, cache_points, cache_voice, title, points_label, voice_label, y_points_label, y_voice_label)
     cached = _get_cached_chart(cache_key)
     if cached is not None:
         return cached
 
-    fig = Figure(figsize=(10, 4))
+    fig = Figure(figsize=(10, 4), layout="constrained")
     ax1 = fig.add_subplot(111)
 
     color_points = "#3498db"

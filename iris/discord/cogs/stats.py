@@ -3,7 +3,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from iris.config import Config, Messages, log
-from iris.discord.base import IrisCog
+from iris.discord.base import IrisCog, send_interaction_error
 from iris.rendering.charts import draw_user_activity_chart, render_chart_async
 from iris.ui.views import ModernLeaderboardView, ModernProfileView
 from iris.utils import ensure_utc, utc_now
@@ -28,14 +28,15 @@ class StatsCog(IrisCog):
     async def top(self, interaction: discord.Interaction, timeframe: str = "alltime"):
         await interaction.response.defer(ephemeral=True)
         try:
+            log.debug(f"/top invoked by {interaction.user.id} [timeframe={timeframe}] in guild={interaction.guild_id}")
             top_10, _ = await self.engine.get_leaderboard(
                 interaction.guild, timeframe=timeframe, live_voice_sessions=self.bot.voice_tracker.active_sessions
             )
             view = ModernLeaderboardView(top_10, timeframe, interaction.guild)
             await interaction.followup.send(view=view, ephemeral=True)
         except Exception as e:
-            log.error(f"Error in top command: {e}", exc_info=True)
-            await interaction.followup.send(Messages.ERR_STATS_LOAD.format(e=e), ephemeral=True)
+            log.error(f"Error in /top command (timeframe={timeframe}, guild={interaction.guild_id}): {e}", exc_info=True)
+            await send_interaction_error(interaction, Messages.ERR_STATS_LOAD.format(e=e), context="/top")
 
     async def _prepare_profile(self, interaction, target_user, main_id, timeframe="me"):
         bundle = await self.engine.get_full_profile_bundle(
@@ -76,6 +77,8 @@ class StatsCog(IrisCog):
             if chart_buf:
                 chart_file = discord.File(fp=chart_buf, filename="chart.png")
                 chart_url = "attachment://chart.png"
+            else:
+                log.warning(f"Profile chart renderer returned None for user={main_id} in guild={interaction.guild_id}.")
 
         view = ModernProfileView(
             profile,
@@ -100,8 +103,10 @@ class StatsCog(IrisCog):
         main_member = interaction.guild.get_member(main_id) or target
         await interaction.response.defer(ephemeral=True)
         try:
+            log.debug(f"/me invoked by {target.id} (main={main_id}) in guild={interaction.guild_id}")
             view, chart_file = await self._prepare_profile(interaction, main_member, main_id)
             if not view:
+                log.debug(f"/me returned no activity data for main={main_id} in guild={interaction.guild_id}")
                 await interaction.followup.send(Messages.ERR_NO_DATA, ephemeral=True)
                 return
             if chart_file:
@@ -109,8 +114,8 @@ class StatsCog(IrisCog):
             else:
                 await interaction.followup.send(view=view, ephemeral=True)
         except Exception as e:
-            log.error(f"Error in me command: {e}", exc_info=True)
-            await interaction.followup.send(Messages.ERR_STATS_LOAD.format(e=e), ephemeral=True)
+            log.error(f"Error in /me command (user={target.id}, main={main_id}, guild={interaction.guild_id}): {e}", exc_info=True)
+            await send_interaction_error(interaction, Messages.ERR_STATS_LOAD.format(e=e), context="/me")
 
     @commands.Cog.listener()
     async def on_interaction(self, interaction: discord.Interaction):
@@ -144,16 +149,21 @@ class StatsCog(IrisCog):
                     await interaction.followup.send(view=view, file=chart_file, ephemeral=True)
                 else:
                     await interaction.followup.send(view=view, ephemeral=True)
+                return
+
+            log.warning(f"Unknown stats component action '{action}' in custom_id '{custom_id}' (guild={interaction.guild_id})")
+            await send_interaction_error(
+                interaction,
+                Messages.ERR_STATS_LOAD.format(e=f"Unknown action: {action}"),
+                context=f"stats component '{custom_id}'",
+            )
         except Exception as e:
             log.error(f"Error handling stats component '{custom_id}': {e}", exc_info=True)
-            try:
-                msg = Messages.ERR_STATS_LOAD.format(e=e)
-                if interaction.response.is_done():
-                    await interaction.followup.send(msg, ephemeral=True)
-                else:
-                    await interaction.response.send_message(msg, ephemeral=True)
-            except discord.HTTPException as resp_err:
-                log.warning(f"Failed to send stats error response for '{custom_id}': {resp_err}")
+            await send_interaction_error(
+                interaction,
+                Messages.ERR_STATS_LOAD.format(e=e),
+                context=f"stats component '{custom_id}'",
+            )
 
 
 async def setup(bot):

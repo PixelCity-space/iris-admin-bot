@@ -1,0 +1,17 @@
+{
+    "json.schemas": [
+        {
+            "fileMatch": ["config/bot.json", "config/bot.example.json"],
+            "url": "./config/schemas/bot.schema.json"
+        },
+        {
+            "fileMatch": ["config/activity.json", "config/activity.example.json"],
+            "url": "./config/schemas/activity.schema.json"
+        },
+        {
+            "fileMatch": ["config/reaction_roles.json", "config/reaction_roles.example.json"],
+            "url": "./config/schemas/reaction_roles.schema.json"
+        }
+    ]
+}
+

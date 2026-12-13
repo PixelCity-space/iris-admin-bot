@@ -119,6 +119,8 @@ class LoggingCog(commands.Cog):
                             break
         except discord.Forbidden:
             log.warning(f"Forbidden: Could not read audit logs for {action_type} in {guild.name}.")
+        except discord.HTTPException as e:
+            log.warning(f"HTTP error reading audit logs for {action_type} in {guild.name}: {e}")
         return found
 
     async def get_audit_log_user(
@@ -161,6 +163,7 @@ class LoggingCog(commands.Cog):
 
         if message:
             if not self.should_log_user(message.author, bool(message.guild)):
+                log.debug(f"Skipped delete log for msg {payload.message_id}: author {message.author.id} excluded by log policy.")
                 return
             embed = self.create_base_embed(message.author, title, Config.COLOR_DANGER)
             if message.content:
@@ -173,7 +176,11 @@ class LoggingCog(commands.Cog):
             archive_msg = None
             if Config.LOGGING.get("archive", {}).get("enabled", False):
                 archive_msg = await self.db.archive.get_message(payload.message_id)
-            if not archive_msg or not self._is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
+            if not archive_msg:
+                log.debug(f"Skipped delete log for uncached msg {payload.message_id}: not found in archive.")
+                return
+            if not self._is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
+                log.debug(f"Skipped delete log for archived msg {payload.message_id}: author {archive_msg['user_id']} excluded.")
                 return
 
             embed = self._build_archived_embed(archive_msg, title, Config.COLOR_DANGER)
@@ -201,6 +208,7 @@ class LoggingCog(commands.Cog):
 
         if before_msg:
             if not self.should_log_user(before_msg.author, bool(before_msg.guild)):
+                log.debug(f"Skipped edit log for cached msg {payload.message_id}: author {before_msg.author.id} excluded.")
                 return
             if after_content is None or before_msg.content == after_content:
                 return
@@ -212,8 +220,10 @@ class LoggingCog(commands.Cog):
         else:
             author_data = payload.data.get("author", {})
             if not self._is_archived_author_allowed(author_data.get("id"), bool(author_data.get("bot"))):
+                log.debug(f"Skipped edit log for uncached msg {payload.message_id}: payload author excluded.")
                 return
             if after_content is None:
+                log.debug(f"Skipped edit log for uncached msg {payload.message_id}: payload has no content.")
                 return
 
             archive_msg = None
@@ -223,7 +233,11 @@ class LoggingCog(commands.Cog):
                     after_content,
                     allow_update=lambda m: self._is_archived_author_allowed(m["user_id"], m["is_bot"]),
                 )
-            if not archive_msg or not self._is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
+            if not archive_msg:
+                log.debug(f"Skipped edit log for uncached msg {payload.message_id}: not found in archive.")
+                return
+            if not self._is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
+                log.debug(f"Skipped edit log for archived msg {payload.message_id}: author {archive_msg['user_id']} excluded.")
                 return
 
             before_content = archive_msg["content"]

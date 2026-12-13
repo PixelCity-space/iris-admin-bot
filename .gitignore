@@ -1,6 +1,10 @@
 # Environment variables
 .env
 
+# Local instance configs (keep *.example.json, schemas/, and locales/ tracked)
+config/*.json
+!config/*.example.json
+
 # Database
 activity.db
 database.db
@@ -28,7 +32,8 @@ pip-wheel-metadata/
 .ruff_cache/
 
 # IDEs
-.vscode/
+.vscode/*
+!.vscode/settings.json
 .idea/
 
 # OS

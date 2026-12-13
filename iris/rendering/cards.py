@@ -6,6 +6,7 @@ import io
 import os
 import random
 import time
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import aiohttp
 from PIL import Image, ImageDraw, ImageFont
@@ -17,12 +18,30 @@ _REMOTE_IMAGE_TTL_SECONDS = 300.0
 _REMOTE_IMAGE_CACHE: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
 _LOCAL_IMAGE_CACHE: OrderedDict[str, bytes] = OrderedDict()
 _PREPARED_BG_CACHE: OrderedDict[tuple[str | bytes, int, int, str, int], Image.Image] = OrderedDict()
+_OUTER_CARD_CACHE: OrderedDict[tuple[int, int, str], Image.Image] = OrderedDict()
+
+
+def _normalize_avatar_url(avatar_url: str, size: int = 256) -> str:
+    """Request a compact avatar size from Discord CDN when no explicit size is specified."""
+    try:
+        parsed = urlparse(avatar_url)
+        if parsed.netloc.lower() not in ("cdn.discordapp.com", "media.discordapp.net"):
+            return avatar_url
+        qs = parse_qs(parsed.query, keep_blank_values=True)
+        if "size" in qs:
+            return avatar_url
+        qs["size"] = [str(size)]
+        new_query = urlencode(qs, doseq=True)
+        return urlunparse(parsed._replace(query=new_query))
+    except Exception as e:
+        log.debug(f"Could not normalize avatar URL '{avatar_url}': {type(e).__name__}: {e}")
+        return avatar_url
 
 
 async def fetch_image(
     url: str,
     session: aiohttp.ClientSession | None = None,
-    use_cache: bool = False,
+    use_cache: bool = True,
 ) -> bytes | None:
     """Download image bytes with timeout, reusing a shared session and optional TTL cache."""
     if use_cache:
@@ -40,6 +59,7 @@ async def fetch_image(
         async with active_session.get(url, timeout=timeout) as resp:
             if resp.status == 200:
                 return await resp.read()
+            log.warning(f"Failed to fetch image from {url}: HTTP {resp.status}")
         return None
 
     try:
@@ -55,7 +75,7 @@ async def fetch_image(
                 _REMOTE_IMAGE_CACHE.popitem(last=False)
         return data
     except Exception as e:
-        log.error(f"Failed to fetch image from {url}: {e}")
+        log.error(f"Failed to fetch image from {url}: {type(e).__name__}: {e}", exc_info=True)
     return None
 
 
@@ -95,7 +115,7 @@ def hex_to_rgba(hex_color, default=(255, 255, 255, 255)):
         if len(hex_color) == 8:
             return tuple(int(hex_color[i:i + 2], 16) for i in (0, 2, 4, 6))
     except ValueError:
-        pass
+        log.warning(f"Invalid hex color '{hex_color}', falling back to {default}")
     return default
 
 
@@ -118,6 +138,22 @@ def _create_avatar_ring_base(ring_size: int, ring_color_rgba: tuple[int, int, in
     ring = Image.new("RGBA", (ring_size, ring_size), (0, 0, 0, 0))
     ImageDraw.Draw(ring).ellipse((0, 0, ring_size, ring_size), fill=ring_color_rgba)
     return ring
+
+
+def _get_outer_card_layer(width: int, height: int, card_bg_color_hex: str) -> Image.Image:
+    key = (width, height, str(card_bg_color_hex))
+    cached = _OUTER_CARD_CACHE.get(key)
+    if cached is not None:
+        _OUTER_CARD_CACHE.move_to_end(key)
+        return cached
+    outer_card_color = hex_to_rgba(card_bg_color_hex, (25, 26, 28, 255))
+    outer_card = Image.new("RGBA", (width, height), outer_card_color)
+    outer_card.putalpha(_create_rounded_mask(width, height, 20))
+    _OUTER_CARD_CACHE[key] = outer_card
+    _OUTER_CARD_CACHE.move_to_end(key)
+    while len(_OUTER_CARD_CACHE) > 16:
+        _OUTER_CARD_CACHE.popitem(last=False)
+    return outer_card
 
 
 def _prepare_bg_layer(
@@ -156,7 +192,7 @@ def _prepare_bg_layer(
         inner_bg = Image.alpha_composite(inner_bg, dark_overlay)
         inner_bg.putalpha(_create_rounded_mask(inner_width, inner_height, 15))
     except Exception as e:
-        log.error(f"Error opening background image: {e}")
+        log.error(f"Error opening background image ({bg_cache_id or 'bytes'}): {type(e).__name__}: {e}", exc_info=True)
         return None
 
     _PREPARED_BG_CACHE[cache_key] = inner_bg
@@ -207,7 +243,8 @@ def _measure_text(draw: ImageDraw.ImageDraw, text: str, font, fallback_height: i
     try:
         bbox = draw.textbbox((0, 0), text, font=font)
         return bbox[2] - bbox[0], bbox[3] - bbox[1]
-    except Exception:
+    except Exception as e:
+        log.debug(f"textbbox measurement failed, falling back to textlength: {type(e).__name__}: {e}")
         return draw.textlength(text, font=font), fallback_height
 
 
@@ -275,9 +312,7 @@ def _render_welcome_card_sync(
 
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
 
-    outer_card_color = hex_to_rgba(card_bg_color_hex, (25, 26, 28, 255))
-    outer_card = Image.new("RGBA", (width, height), outer_card_color)
-    outer_card.putalpha(_create_rounded_mask(width, height, 20))
+    outer_card = _get_outer_card_layer(width, height, card_bg_color_hex)
     canvas.paste(outer_card, (0, 0), outer_card)
 
     inner_bg = None
@@ -370,7 +405,11 @@ async def get_welcome_card(
             bg_cache_id = bg_choice
             bg_coro = asyncio.to_thread(_read_local_image, bg_choice)
 
-    avatar_coro = fetch_image(avatar_url, session=session) if avatar_url else None
+    avatar_coro = (
+        fetch_image(_normalize_avatar_url(avatar_url), session=session)
+        if avatar_url
+        else None
+    )
     if bg_coro is not None and avatar_coro is not None:
         bg_bytes, avatar_bytes = await asyncio.gather(bg_coro, avatar_coro)
     elif bg_coro is not None:

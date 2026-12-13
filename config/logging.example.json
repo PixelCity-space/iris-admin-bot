@@ -1,6 +1,6 @@
 {
     "enabled": true,
-    "global_channel_id": 1282557598754930729,
+    "global_channel_id": 0,
     "log_self": false,
     "log_bots": false,
     "db_telemetry": {
@@ -10,11 +10,11 @@
     },
     "archive": {
         "enabled": true,
-        "retention_days": 0,
+        "retention_days": 30,
         "historical_sync": {
-            "enabled": true,
+            "enabled": false,
             "delay_seconds": 10,
-            "batch_size": 0
+            "batch_size": 100
         }
     },
     "events": {
@@ -100,3 +100,4 @@
         }
     }
 }
+

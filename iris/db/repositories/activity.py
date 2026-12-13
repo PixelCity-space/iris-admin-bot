@@ -24,14 +24,17 @@ class ActivityRepository(BaseRepository):
         if not records:
             return
         now = to_naive_utc(utc_now())
-        normalized = [(uid, guild_id, now, to_naive_utc(joined)) for uid, joined in records]
+        user_ids = [uid for uid, _joined in records]
+        guild_ids = [guild_id] * len(records)
+        last_actives = [now] * len(records)
+        joined_ats = [to_naive_utc(joined) for _uid, joined in records]
         async with self.pool.acquire() as conn:
-            await conn.executemany("""
+            await conn.execute("""
                 INSERT INTO user_activity (user_id, guild_id, last_active, joined_at)
-                VALUES ($1, $2, $3, $4)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::timestamp[], $4::timestamp[])
                 ON CONFLICT(user_id, guild_id) DO UPDATE SET
                     joined_at = COALESCE(user_activity.joined_at, EXCLUDED.joined_at)
-            """, normalized)
+            """, user_ids, guild_ids, last_actives, joined_ats)
 
     async def set_returned_at(self, user_id: int, guild_id: int, timestamp: datetime.datetime | None) -> None:
         timestamp = to_naive_utc(timestamp)
@@ -81,6 +84,7 @@ class ActivityRepository(BaseRepository):
                 )
                 SELECT 1
             """, user_id, guild_id, now, joined, media_inc, total_points, channel_id, today)
+        self._notify_activity_mutated(guild_id)
 
     async def record_reaction_activity(
         self,
@@ -114,35 +118,7 @@ class ActivityRepository(BaseRepository):
                 )
                 SELECT 1
             """, user_id, guild_id, now, joined, points, channel_id, today)
-
-    async def increment_messages(self, user_id: int, guild_id: int, channel_id: int, points: float = 1) -> None:
-        await self.record_message_activity(user_id, guild_id, channel_id, points=points)
-
-    async def increment_reactions(self, user_id: int, guild_id: int, channel_id: int, points: float = 1) -> None:
-        await self.record_reaction_activity(user_id, guild_id, channel_id, points=points)
-
-    async def increment_media(self, user_id: int, guild_id: int, channel_id: int = 0, points: float = 5) -> None:
-        today = utc_today()
-        now = to_naive_utc(utc_now())
-        async with self.pool.acquire() as conn:
-            await conn.execute("""
-                WITH ua AS (
-                    INSERT INTO user_activity (user_id, guild_id, last_active, media_count, points_total)
-                    VALUES ($1, $2, $3, 1, $4)
-                    ON CONFLICT(user_id, guild_id) DO UPDATE SET
-                        last_active = EXCLUDED.last_active,
-                        media_count = user_activity.media_count + 1,
-                        points_total = user_activity.points_total + EXCLUDED.points_total
-                ),
-                ds AS (
-                    INSERT INTO daily_stats (user_id, guild_id, channel_id, date, media_count, points)
-                    VALUES ($1, $2, $5, $6, 1, $4)
-                    ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
-                        media_count = daily_stats.media_count + 1,
-                        points = daily_stats.points + EXCLUDED.points
-                )
-                SELECT 1
-            """, user_id, guild_id, now, points, channel_id, today)
+        self._notify_activity_mutated(guild_id)
 
     async def add_spotify_minutes(self, user_id: int, guild_id: int, minutes: float) -> None:
         today = utc_today()
@@ -163,6 +139,7 @@ class ActivityRepository(BaseRepository):
                 )
                 SELECT 1
             """, user_id, guild_id, now, minutes, today)
+        self._notify_activity_mutated(guild_id)
 
     async def add_voice_minutes(
         self,
@@ -206,6 +183,100 @@ class ActivityRepository(BaseRepository):
                 )
                 SELECT 1
             """, user_id, guild_id, now, minutes, qualified_inc, points, stream_inc, channel_id, today)
+        self._notify_activity_mutated(guild_id)
+
+    async def flush_activity_batch(
+        self,
+        user_records: list[tuple[int, int, datetime.datetime, datetime.datetime | None, int, int, int, float]],
+        daily_records: list[tuple[int, int, int, datetime.date, int, int, int, float]],
+        reaction_logs: list[tuple[int, int, int, int, int, str, datetime.datetime]] | None = None,
+    ) -> None:
+        """Persist coalesced message, reaction, and interaction increments on one connection."""
+        rx_logs = reaction_logs or []
+        if not user_records and not daily_records and not rx_logs:
+            return
+        async with self.pool.acquire() as conn:
+            if user_records:
+                u_ids = [r[0] for r in user_records]
+                g_ids = [r[1] for r in user_records]
+                last_actives = [to_naive_utc(r[2]) for r in user_records]
+                joined_ats = [to_naive_utc(r[3]) for r in user_records]
+                msg_incs = [r[4] for r in user_records]
+                rx_incs = [r[5] for r in user_records]
+                media_incs = [r[6] for r in user_records]
+                pts_incs = [r[7] for r in user_records]
+                await conn.execute("""
+                    INSERT INTO user_activity (
+                        user_id, guild_id, last_active, joined_at,
+                        message_count, reaction_count, media_count, points_total
+                    )
+                    SELECT * FROM UNNEST(
+                        $1::bigint[], $2::bigint[], $3::timestamp[], $4::timestamp[],
+                        $5::integer[], $6::integer[], $7::integer[], $8::real[]
+                    )
+                    ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                        last_active = GREATEST(COALESCE(user_activity.last_active, EXCLUDED.last_active), EXCLUDED.last_active),
+                        joined_at = COALESCE(user_activity.joined_at, EXCLUDED.joined_at),
+                        message_count = user_activity.message_count + EXCLUDED.message_count,
+                        reaction_count = user_activity.reaction_count + EXCLUDED.reaction_count,
+                        media_count = user_activity.media_count + EXCLUDED.media_count,
+                        points_total = user_activity.points_total + EXCLUDED.points_total
+                """, u_ids, g_ids, last_actives, joined_ats, msg_incs, rx_incs, media_incs, pts_incs)
+
+            if daily_records:
+                d_uids = [r[0] for r in daily_records]
+                d_gids = [r[1] for r in daily_records]
+                d_cids = [r[2] for r in daily_records]
+                d_dates = [r[3] for r in daily_records]
+                d_msgs = [r[4] for r in daily_records]
+                d_rxs = [r[5] for r in daily_records]
+                d_media = [r[6] for r in daily_records]
+                d_pts = [r[7] for r in daily_records]
+                await conn.execute("""
+                    INSERT INTO daily_stats (
+                        user_id, guild_id, channel_id, date,
+                        messages, reactions, media_count, points
+                    )
+                    SELECT * FROM UNNEST(
+                        $1::bigint[], $2::bigint[], $3::bigint[], $4::date[],
+                        $5::integer[], $6::integer[], $7::integer[], $8::real[]
+                    )
+                    ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
+                        messages = daily_stats.messages + EXCLUDED.messages,
+                        reactions = daily_stats.reactions + EXCLUDED.reactions,
+                        media_count = daily_stats.media_count + EXCLUDED.media_count,
+                        points = daily_stats.points + EXCLUDED.points
+                """, d_uids, d_gids, d_cids, d_dates, d_msgs, d_rxs, d_media, d_pts)
+
+            if rx_logs:
+                r_uids = [r[0] for r in rx_logs]
+                r_targets = [r[1] for r in rx_logs]
+                r_gids = [r[2] for r in rx_logs]
+                r_cids = [r[3] for r in rx_logs]
+                r_mids = [r[4] for r in rx_logs]
+                r_emojis = [r[5] for r in rx_logs]
+                r_ts = [to_naive_utc(r[6]) for r in rx_logs]
+                await conn.execute("""
+                    INSERT INTO reaction_history (
+                        user_id, target_user_id, guild_id, channel_id, message_id, emoji, timestamp
+                    )
+                    SELECT * FROM UNNEST(
+                        $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[],
+                        $5::bigint[], $6::text[], $7::timestamp[]
+                    )
+                """, r_uids, r_targets, r_gids, r_cids, r_mids, r_emojis, r_ts)
+
+        for gid in {r[1] for r in user_records} | {r[1] for r in daily_records}:
+            self._notify_activity_mutated(gid)
+
+    async def get_returned_at(self, user_id: int, guild_id: int) -> datetime.datetime | None:
+        """Fetch only returned_at for Stage 2 grace-period checks."""
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval(
+                "SELECT returned_at FROM user_activity WHERE user_id = $1 AND guild_id = $2",
+                user_id,
+                guild_id,
+            )
 
     async def get_user_data(self, user_id: int, guild_id: int) -> dict | None:
         async with self.pool.acquire() as conn:
@@ -215,11 +286,6 @@ class ActivityRepository(BaseRepository):
                 guild_id,
             )
             return dict(row) if row else None
-
-    async def get_all_guild_data(self, guild_id: int) -> dict[int, dict]:
-        async with self.pool.acquire() as conn:
-            rows = await conn.fetch("SELECT * FROM user_activity WHERE guild_id = $1", guild_id)
-            return {r["user_id"]: dict(r) for r in rows}
 
     async def get_guild_export_users(self, guild_id: int) -> dict[int, dict]:
         """Fetch only the user_activity columns required by ServerExporter."""
@@ -248,6 +314,7 @@ class ActivityRepository(BaseRepository):
         social_days: int = 30,
         chart_days: int = 7,
         excluded_user_ids: list[int] | None = None,
+        include_rank: bool = True,
     ) -> dict[str, Any] | None:
         """Fetch all data needed for /me on a single pooled connection without duplicate daily_stats scans."""
         excluded = list(excluded_user_ids or [])
@@ -267,31 +334,31 @@ class ActivityRepository(BaseRepository):
             if not u_row:
                 return None
 
-            rank = await conn.fetchval("""
-                WITH target AS (
-                    SELECT points_total FROM user_activity
-                    WHERE user_id = $2 AND guild_id = $1 AND NOT (user_id = ANY($3::bigint[]))
-                )
-                SELECT CASE WHEN EXISTS (SELECT 1 FROM target)
-                    THEN 1 + (
-                        SELECT COUNT(*) FROM user_activity
-                        WHERE guild_id = $1
-                          AND NOT (user_id = ANY($3::bigint[]))
-                          AND points_total > (SELECT points_total FROM target)
-                    )
-                    ELSE NULL END
-            """, guild_id, user_id, excluded)
-
-            rx_row = await conn.fetchrow("""
-                WITH rx AS (
-                    SELECT emoji, target_user_id
-                    FROM reaction_history
-                    WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
-                )
+            compute_rank = include_rank and user_id not in excluded
+            points_total = float(u_row["points_total"] or 0.0)
+            summary_row = await conn.fetchrow("""
                 SELECT
-                    (SELECT emoji FROM rx GROUP BY emoji ORDER BY COUNT(*) DESC LIMIT 1) AS top_emoji,
-                    (SELECT target_user_id FROM rx GROUP BY target_user_id ORDER BY COUNT(*) DESC LIMIT 1) AS top_target
-            """, user_id, guild_id, social_cutoff_dt)
+                    (
+                        SELECT AVG(duration_minutes) FROM voice_sessions
+                        WHERE user_id = $1 AND guild_id = $2
+                    ) AS avg_voice,
+                    (
+                        SELECT emoji FROM reaction_history
+                        WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
+                        GROUP BY emoji ORDER BY COUNT(*) DESC LIMIT 1
+                    ) AS top_emoji,
+                    (
+                        SELECT target_user_id FROM reaction_history
+                        WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
+                        GROUP BY target_user_id ORDER BY COUNT(*) DESC LIMIT 1
+                    ) AS top_target,
+                    CASE WHEN $4 THEN 1 + (
+                        SELECT COUNT(*) FROM user_activity
+                        WHERE guild_id = $2
+                          AND NOT (user_id = ANY($5::bigint[]))
+                          AND points_total > $6
+                    ) ELSE NULL END AS rank
+            """, user_id, guild_id, social_cutoff_dt, compute_rank, excluded, points_total)
 
             partners = await conn.fetch("""
                 SELECT user_id2 as partner_id, SUM(overlap_minutes) as overlap
@@ -307,17 +374,15 @@ class ActivityRepository(BaseRepository):
                 ORDER BY total_minutes DESC LIMIT 3
             """, user_id, guild_id)
 
-            avg_voice = await conn.fetchval("""
-                SELECT AVG(duration_minutes) FROM voice_sessions
-                WHERE user_id = $1 AND guild_id = $2
-            """, user_id, guild_id) or 0
-
             ds_rows = await conn.fetch("""
                 SELECT date, channel_id, SUM(messages) as messages, SUM(points) as points, SUM(voice_minutes) as voice
                 FROM daily_stats
                 WHERE user_id = $1 AND guild_id = $2 AND date >= $3
                 GROUP BY date, channel_id ORDER BY date ASC
             """, user_id, guild_id, window_cutoff)
+
+        rank = summary_row["rank"] if summary_row else None
+        avg_voice = (summary_row["avg_voice"] or 0) if summary_row else 0
 
         monthly_messages = 0
         channel_points: dict[int, float] = {}
@@ -347,8 +412,8 @@ class ActivityRepository(BaseRepository):
             "u_raw": dict(u_row),
             "rank": rank,
             "social": {
-                "top_emoji": rx_row["top_emoji"] if rx_row else None,
-                "top_target": rx_row["top_target"] if rx_row else None,
+                "top_emoji": summary_row["top_emoji"] if summary_row else None,
+                "top_target": summary_row["top_target"] if summary_row else None,
                 "top_channel": top_channel,
             },
             "partners": partners,
@@ -357,35 +422,6 @@ class ActivityRepository(BaseRepository):
             "monthly_messages": monthly_messages,
             "daily_activity": daily_activity,
         }
-
-    async def get_user_daily_activity(self, user_id: int, guild_id: int, days: int = 7):
-        cutoff_date = utc_today() - datetime.timedelta(days=days)
-        async with self.pool.acquire() as conn:
-            return await conn.fetch("""
-                SELECT date, SUM(points) as points, SUM(voice_minutes) as voice
-                FROM daily_stats
-                WHERE user_id = $1 AND guild_id = $2 AND date >= $3
-                GROUP BY date ORDER BY date ASC
-            """, user_id, guild_id, cutoff_date)
-
-    async def get_user_daily_stats_window(self, user_id: int, guild_id: int, days: int):
-        """Fetch per-day aggregated messages, points, and voice minutes for the last N days."""
-        cutoff_date = utc_today() - datetime.timedelta(days=days)
-        async with self.pool.acquire() as conn:
-            return await conn.fetch("""
-                SELECT date, SUM(messages) as messages, SUM(points) as points, SUM(voice_minutes) as voice
-                FROM daily_stats
-                WHERE user_id = $1 AND guild_id = $2 AND date >= $3
-                GROUP BY date ORDER BY date ASC
-            """, user_id, guild_id, cutoff_date)
-
-    async def get_user_join_date(self, user_id: int, guild_id: int):
-        async with self.pool.acquire() as conn:
-            return await conn.fetchval(
-                "SELECT joined_at FROM user_activity WHERE user_id = $1 AND guild_id = $2",
-                user_id,
-                guild_id,
-            )
 
     async def get_user_rank(
         self,
@@ -483,32 +519,6 @@ class ActivityRepository(BaseRepository):
                 WHERE guild_id = $1 AND (last_active < $2 OR returned_at IS NOT NULL)
             """, guild_id, cutoff)
             return {r["user_id"]: dict(r) for r in rows}
-
-    async def get_user_social_stats(self, user_id: int, guild_id: int, days: int = 30) -> dict:
-        cutoff_dt = to_naive_utc(utc_now() - datetime.timedelta(days=days))
-        cutoff_date = utc_today() - datetime.timedelta(days=days)
-        async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("""
-                WITH rx AS (
-                    SELECT emoji, target_user_id
-                    FROM reaction_history
-                    WHERE user_id = $1 AND guild_id = $2 AND timestamp >= $3
-                )
-                SELECT
-                    (SELECT emoji FROM rx GROUP BY emoji ORDER BY COUNT(*) DESC LIMIT 1) AS top_emoji,
-                    (SELECT target_user_id FROM rx GROUP BY target_user_id ORDER BY COUNT(*) DESC LIMIT 1) AS top_target,
-                    (
-                        SELECT channel_id FROM daily_stats
-                        WHERE user_id = $1 AND guild_id = $2 AND date >= $4 AND channel_id != 0
-                        GROUP BY channel_id ORDER BY SUM(points) DESC LIMIT 1
-                    ) AS top_channel
-            """, user_id, guild_id, cutoff_dt, cutoff_date)
-
-            return {
-                "top_emoji": row["top_emoji"] if row else None,
-                "top_target": row["top_target"] if row else None,
-                "top_channel": row["top_channel"] if row else None,
-            }
 
     async def log_reaction_interaction(
         self, user_id: int, target_user_id: int, guild_id: int, channel_id: int, message_id: int, emoji: str

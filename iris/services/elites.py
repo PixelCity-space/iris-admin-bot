@@ -1,15 +1,15 @@
 """Weekly Elites calculation, role synchronization, and standings aggregation service."""
 
 import asyncio
+from collections import OrderedDict
 import datetime
+import time
 
 import discord
 
 from iris.config import ELITE_CATEGORY_CONFIG_MAP, Config, log
-from iris.discord.role_sync import delete_retired_role, ensure_guild_role, get_protected_role_ids
+from iris.discord.role_sync import delete_retired_role, ensure_guild_role, get_protected_role_ids, safe_edit_member_roles
 from iris.utils import ensure_utc, parse_color, utc_now
-
-CATEGORY_CONFIG_MAP = ELITE_CATEGORY_CONFIG_MAP
 
 
 def select_top_eligible_elites(guild: discord.Guild, candidates, limit: int = 2) -> list[tuple[int, float | int]]:
@@ -44,13 +44,20 @@ def build_categories(
 ) -> dict[str, tuple]:
     """Map each Elite category to (winner_tuple, role_id)."""
     categories = {}
-    for cat_id, cfg_key in CATEGORY_CONFIG_MAP.items():
+    for cat_id, cfg_key in ELITE_CATEGORY_CONFIG_MAP.items():
         candidates = stats.get(cat_id, [])
         winner = select_eligible_elite(guild, candidates)
         cfg = Config.ELITE_ROLES.get(cfg_key, {})
-        role_id = (resolved_role_ids or {}).get(cfg_key) or cfg.get("role_id", 0)
+        if resolved_role_ids is not None:
+            role_id = resolved_role_ids.get(cfg_key, 0)
+        else:
+            role_id = cfg.get("role_id", 0)
         categories[cat_id] = (winner, role_id)
     return categories
+
+
+_WEEKLY_STATS_CACHE_TTL_SECONDS = 30.0
+_WEEKLY_STATS_CACHE_MAX = 16
 
 
 class ElitesService:
@@ -58,6 +65,27 @@ class ElitesService:
 
     def __init__(self, db):
         self.db = db
+        self._weekly_stats_cache: OrderedDict[tuple[int, datetime.date, datetime.date, int], tuple[float, dict]] = OrderedDict()
+
+    async def _get_weekly_elite_stats_cached(
+        self, guild_id: int, start_date: datetime.date, today: datetime.date
+    ) -> dict:
+        epoch = self.db.get_activity_epoch(guild_id)
+        key = (guild_id, start_date, today, epoch)
+        entry = self._weekly_stats_cache.get(key)
+        if entry is not None:
+            ts, cached_stats = entry
+            if (time.monotonic() - ts) < _WEEKLY_STATS_CACHE_TTL_SECONDS:
+                self._weekly_stats_cache.move_to_end(key)
+                return {k: list(v) for k, v in cached_stats.items()}
+            self._weekly_stats_cache.pop(key, None)
+
+        stats = await self.db.elites.get_weekly_elite_stats(guild_id, start_date, today)
+        self._weekly_stats_cache[key] = (time.monotonic(), {k: list(v) for k, v in stats.items()})
+        self._weekly_stats_cache.move_to_end(key)
+        while len(self._weekly_stats_cache) > _WEEKLY_STATS_CACHE_MAX:
+            self._weekly_stats_cache.popitem(last=False)
+        return stats
 
     async def setup_roles(self, guild: discord.Guild) -> dict[str, int]:
         """Create, sync, and clean up Elite roles from config/elites.json + DB state."""
@@ -170,6 +198,7 @@ class ElitesService:
             return
         last_run = await self.db.elites.get_last_elites_run_date(guild.id)
         if last_run == today:
+            log.debug(f"Weekly elites already completed today ({today}) for {guild.name}; skipping.")
             return
 
         log.info("Starting Weekly Elite calculation (silent role assignment)...")
@@ -190,32 +219,37 @@ class ElitesService:
         for category, user_id in last_elites.items():
             member = guild.get_member(user_id)
             if member:
-                cfg_key = CATEGORY_CONFIG_MAP.get(category)
-                role_id = resolved_role_ids.get(cfg_key) or Config.ELITE_ROLES.get(cfg_key, {}).get("role_id", 0)
+                cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(category)
+                role_id = resolved_role_ids.get(cfg_key, 0)
                 if role_id and (member.id, role_id) not in new_role_pairs:
                     roles_to_remove.add((member, role_id))
 
         async def _remove_prev_role(member: discord.Member, rid: int) -> None:
             role = guild.get_role(rid)
             if role and role in member.roles:
-                try:
-                    await member.remove_roles(role)
-                except discord.Forbidden:
-                    log.warning(
-                        f"Forbidden: Could not remove previous Elite role '{role.name}' from {member.display_name} ({member.id}) in {guild.name}."
-                    )
+                await safe_edit_member_roles(member, remove=(role,), role_label="previous Elite role")
 
         if roles_to_remove:
             await asyncio.gather(*(_remove_prev_role(member, rid) for member, rid in roles_to_remove))
 
-        hof_role_id = resolved_role_ids.get("hall_of_fame") or Config.ELITE_ROLES.get("hall_of_fame", {}).get("role_id", 0)
+        hof_role_id = resolved_role_ids.get("hall_of_fame", 0)
         hof_role = guild.get_role(hof_role_id) if hof_role_id else None
 
-        winners = [
-            (cat_id, data[0], role_id)
-            for cat_id, (data, role_id) in categories.items()
-            if data
-        ]
+        winners = []
+        for cat_id, (data, role_id) in categories.items():
+            if not data:
+                continue
+            role = guild.get_role(role_id) if role_id else None
+            if role is None:
+                cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(cat_id)
+                cfg = Config.ELITE_ROLES.get(cfg_key, {}) if cfg_key else {}
+                if isinstance(cfg, dict) and cfg.get("enabled", True) is not False:
+                    log.error(
+                        f"Cannot record Elite win for category '{cat_id}' (user {data[0]}): "
+                        f"Discord role unavailable (resolved role_id={role_id}) in {guild.name}."
+                    )
+                continue
+            winners.append((cat_id, data[0], role_id))
         win_records = [(uid, guild.id, cat_id, today) for cat_id, uid, _rid in winners]
         unique_winner_uids = list({uid for _cat_id, uid, _rid in winners})
 
@@ -227,7 +261,9 @@ class ElitesService:
             member = guild.get_member(uid)
             role = guild.get_role(role_id) if role_id else None
             if member and role and role not in member.roles:
-                role_adds.append(member.add_roles(role))
+                role_adds.append(
+                    safe_edit_member_roles(member, add=(role,), role_label="Elite role", raise_on_http=True)
+                )
 
         hof_granted: set[int] = set()
         for _cat_id, uid, _role_id in winners:
@@ -236,18 +272,23 @@ class ElitesService:
             total_wins = wins_totals.get(uid, 0)
             if total_wins >= Config.ELITE_WIN_THRESHOLD:
                 member = guild.get_member(uid)
-                if member and hof_role and hof_role not in member.roles:
+                if member:
                     hof_granted.add(uid)
-                    role_adds.append(member.add_roles(hof_role))
-                    log.info(f"Granted GOAT / Hall of Fame role to {member.display_name} ({total_wins} wins)")
+                    if hof_role is None:
+                        hof_cfg = Config.ELITE_ROLES.get("hall_of_fame", {})
+                        if isinstance(hof_cfg, dict) and hof_cfg.get("enabled", True) is not False:
+                            log.error(
+                                f"Cannot grant Hall of Fame role to {member.display_name} ({total_wins} wins): "
+                                f"role unavailable in {guild.name}."
+                            )
+                    elif hof_role not in member.roles:
+                        role_adds.append(
+                            safe_edit_member_roles(member, add=(hof_role,), role_label="GOAT role", raise_on_http=True)
+                        )
+                        log.info(f"Granted GOAT / Hall of Fame role to {member.display_name} ({total_wins} wins)")
 
         if role_adds:
-            results = await asyncio.gather(*role_adds, return_exceptions=True)
-            for res in results:
-                if isinstance(res, discord.Forbidden):
-                    log.warning(f"Forbidden: Could not assign Elite/GOAT role in {guild.name}: {res}")
-                elif isinstance(res, Exception):
-                    raise res
+            await asyncio.gather(*role_adds)
 
         log.info(f"Weekly Elite silent update complete for {guild.name}: {len(winners)} category winners recorded.")
 
@@ -263,7 +304,7 @@ class ElitesService:
         main_id = Config.get_main_id(user_id)
 
         stats, user_stats, wins_map = await asyncio.gather(
-            self.db.elites.get_weekly_elite_stats(guild.id, start_date, today),
+            self._get_weekly_elite_stats_cached(guild.id, start_date, today),
             self.db.elites.get_user_weekly_elite_stats(main_id, guild.id, start_date, today),
             self.db.elites.get_elite_wins(main_id, guild.id),
         )
@@ -271,7 +312,7 @@ class ElitesService:
         runner_ups: dict[str, tuple[int, float | int]] = {}
         role_ids: dict[str, int] = {}
 
-        for cat_id, cfg_key in CATEGORY_CONFIG_MAP.items():
+        for cat_id, cfg_key in ELITE_CATEGORY_CONFIG_MAP.items():
             cfg = Config.ELITE_ROLES.get(cfg_key, {})
             if isinstance(cfg, dict):
                 rid = int(cfg.get("role_id") or 0)

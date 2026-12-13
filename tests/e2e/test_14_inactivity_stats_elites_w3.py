@@ -9,8 +9,9 @@ from iris.config import Config, Messages
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.stats import StatsCog
-from iris.ui.views import ModernEliteLogView, ModernElitesView, ModernProfileView
-from tests.e2e.harness import FakeInteraction, FakeMessage, move_member_voice
+from iris.ui.spotlight import ModernEliteLogView, ModernElitesView
+from iris.ui.views import ModernProfileView
+from tests.e2e.fakes import FakeInteraction, FakeMessage, move_member_voice
 
 
 def _extract_texts_and_buttons(view: discord.ui.LayoutView) -> tuple[list[str], dict[str, discord.ui.Button]]:
@@ -39,7 +40,7 @@ async def test_scenario_115_stage_1_member_returning_via_reaction_transitions_an
 
     t0 = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
     now_ref = {"t": t0}
-    monkeypatch.setattr("iris.discord.cogs.events.utc_now", lambda: now_ref["t"])
+    monkeypatch.setattr("iris.services.activity.utc_now", lambda: now_ref["t"])
     monkeypatch.setattr("iris.services.inactivity.utc_now", lambda: now_ref["t"])
 
     cog = EventsCog(bot)
@@ -271,9 +272,8 @@ async def test_scenario_124_elite_eligibility_skips_departed_and_excluded_for_th
             )
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     assert r_spot in charlie.roles and r_spot not in excluded.roles
     assert (await db.elites.get_elite_wins(charlie.id, guild.id)).get("spotify") == 1
@@ -297,8 +297,12 @@ async def test_scenario_125_mixed_category_5th_win_auto_creates_and_assigns_goat
         },
     )
 
-    for cat, offset in (("spotify", 28), ("spotify", 21), ("media", 14), ("streamer", 7)):
-        await db.elites.log_elite_win(alice.id, guild.id, cat, datetime.date(2026, 12, 7) - datetime.timedelta(days=offset))
+    await db.elites.log_elite_wins_batch(
+        [
+            (alice.id, guild.id, cat, datetime.date(2026, 12, 7) - datetime.timedelta(days=offset))
+            for cat, offset in (("spotify", 28), ("spotify", 21), ("media", 14), ("streamer", 7))
+        ]
+    )
 
     async with db.pool.acquire() as conn:
         await conn.execute(
@@ -307,9 +311,8 @@ async def test_scenario_125_mixed_category_5th_win_auto_creates_and_assigns_goat
         )
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     goat_role = discord.utils.get(guild.roles, name="GOAT")
     var_role = discord.utils.get(guild.roles, name="VarietyGamer")
@@ -339,8 +342,10 @@ async def test_scenario_126_losing_variety_while_retaining_godgamer_strips_only_
     )
 
     prev_monday = datetime.date(2026, 12, 7)
-    await db.elites.log_elite_win(alice.id, guild.id, "gamer_total", prev_monday)
-    await db.elites.log_elite_win(alice.id, guild.id, "gamer_variety", prev_monday)
+    await db.elites.log_elite_wins_batch([
+        (alice.id, guild.id, "gamer_total", prev_monday),
+        (alice.id, guild.id, "gamer_variety", prev_monday),
+    ])
 
     day = datetime.date(2026, 12, 10)
     async with db.pool.acquire() as conn:
@@ -359,9 +364,8 @@ async def test_scenario_126_losing_variety_while_retaining_godgamer_strips_only_
             )
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     assert r_gg in alice.roles
     assert r_var not in alice.roles and r_var in bob.roles
@@ -374,10 +378,10 @@ async def test_scenario_127_elites_weekly_progress_and_goat_leaderboard_tab_rank
     monkeypatch.setattr(Config, "ELITE_WIN_THRESHOLD", 5)
 
     base = datetime.date(2026, 11, 2)
-    for i in range(3):
-        await db.elites.log_elite_win(alice.id, guild.id, "spotify", base + datetime.timedelta(days=7 * i))
-    for i in range(6):
-        await db.elites.log_elite_win(bob.id, guild.id, "media", base + datetime.timedelta(days=7 * i))
+    await db.elites.log_elite_wins_batch(
+        [(alice.id, guild.id, "spotify", base + datetime.timedelta(days=7 * i)) for i in range(3)]
+        + [(bob.id, guild.id, "media", base + datetime.timedelta(days=7 * i)) for i in range(6)]
+    )
 
     cog = ElitesCog(bot)
     inter1 = FakeInteraction(guild, alice)

@@ -80,6 +80,7 @@ class NotificationService:
         session: aiohttp.ClientSession | None = None,
     ) -> None:
         if not config or not config.get("enabled", False):
+            log.debug(f"Notification skipped for {member.id} in {member.guild.name}: disabled in config.")
             return
 
         channel_id = config.get("channel_id")
@@ -134,8 +135,13 @@ class NotificationService:
 
             file = discord.File(fp=image_buffer, filename="notification.png")
             await channel.send(content=greeting or None, file=file)
+            log.info(f"Sent image notification for {member.display_name} ({member.id}) to #{getattr(channel, 'name', channel.id)}.")
         except Exception as e:
-            log.error(f"Failed to send image card: {e}", exc_info=True)
+            log.error(
+                f"Failed to send image card for member={member.id} in guild={member.guild.id} "
+                f"channel={getattr(channel, 'id', channel)}: {type(e).__name__}: {e}",
+                exc_info=True,
+            )
             await cls._send_fallback_greeting(channel, config, member, boost_count, boost_tier, member_count)
 
     @classmethod
@@ -206,6 +212,11 @@ class NotificationService:
                         fname = os.path.basename(local_path)
                         attachment_file = discord.File(local_path, filename=fname)
                         embed.set_image(url=f"attachment://{fname}")
+                    else:
+                        log.warning(
+                            f"Notification embed image file not found: '{local_path}' "
+                            f"(guild={member.guild.id}, channel={getattr(channel, 'id', channel)})"
+                        )
 
             footer_text = config.get("footer_text", "")
             if footer_text:
@@ -218,6 +229,11 @@ class NotificationService:
                 await channel.send(content=greeting or None, embed=embed, file=attachment_file)
             else:
                 await channel.send(content=greeting or None, embed=embed)
+            log.info(f"Sent embed notification for {member.display_name} ({member.id}) to #{getattr(channel, 'name', channel.id)}.")
         except Exception as e:
-            log.error(f"Failed to send notification embed: {e}", exc_info=True)
+            log.error(
+                f"Failed to send notification embed for member={member.id} in guild={member.guild.id} "
+                f"channel={getattr(channel, 'id', channel)}: {type(e).__name__}: {e}",
+                exc_info=True,
+            )
             await cls._send_fallback_greeting(channel, config, member, boost_count, boost_tier, member_count)

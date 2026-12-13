@@ -1,4 +1,5 @@
 import random
+import time
 
 import discord
 from discord.ext import commands, tasks
@@ -7,12 +8,17 @@ from iris.config import Config, Messages, log
 from iris.ui.spotlight import get_category_labels
 
 
+_PRESENCE_CACHE_TTL_SECONDS = 600.0
+
+
 class PresenceCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.db = bot.db
         self.current_index = 0
         self.categories = Config.PRESENCE_ROTATION
+        self._elites_cache: tuple[tuple[int, ...], float, dict[str, int]] | None = None
+        self._top_game_cache: tuple[int, int, float, str | None] | None = None
 
     def cog_load(self):
         if not self.presence_task.is_running():
@@ -59,9 +65,20 @@ class PresenceCog(commands.Cog):
                     )
 
             elif category == "elites":
-                elites = {}
-                for guild in self.bot.guilds:
-                    elites.update(await self.db.elites.get_last_elites(guild.id))
+                guild_ids_key = tuple(g.id for g in self.bot.guilds)
+                now_mono = time.monotonic()
+                if (
+                    self._elites_cache is not None
+                    and self._elites_cache[0] == guild_ids_key
+                    and (now_mono - self._elites_cache[1]) < _PRESENCE_CACHE_TTL_SECONDS
+                ):
+                    elites = self._elites_cache[2]
+                else:
+                    elites = {}
+                    for guild in self.bot.guilds:
+                        elites.update(await self.db.elites.get_last_elites(guild.id))
+                    if elites:
+                        self._elites_cache = (guild_ids_key, now_mono, elites)
 
                 if elites:
                     cat, uid = random.choice(list(elites.items()))
@@ -77,9 +94,22 @@ class PresenceCog(commands.Cog):
 
             elif category == "games":
                 if self.bot.guilds:
-                    stats = await self.db.games.get_game_stats_report(self.bot.guilds[0].id, timeframe="monthly", limit=1)
-                    if stats:
-                        top_game = stats[0][0]
+                    gid = self.bot.guilds[0].id
+                    epoch = self.db.get_activity_epoch(gid)
+                    now_mono = time.monotonic()
+                    if (
+                        self._top_game_cache is not None
+                        and self._top_game_cache[0] == gid
+                        and self._top_game_cache[1] == epoch
+                        and (now_mono - self._top_game_cache[2]) < _PRESENCE_CACHE_TTL_SECONDS
+                    ):
+                        top_game = self._top_game_cache[3]
+                    else:
+                        stats = await self.db.games.get_game_stats_report(gid, timeframe="monthly", limit=1)
+                        top_game = stats[0][0] if stats else None
+                        if top_game:
+                            self._top_game_cache = (gid, epoch, now_mono, top_game)
+                    if top_game:
                         activity = discord.Activity(
                             type=discord.ActivityType.playing,
                             name=Messages.PRESENCE_TOP_GAME.replace("{game}", top_game),

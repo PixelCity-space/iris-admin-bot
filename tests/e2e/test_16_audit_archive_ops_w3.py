@@ -13,7 +13,7 @@ from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.presence import PresenceCog
 from iris.discord.cogs.reports import ReportsCog
-from tests.e2e.harness import FakeInteraction, FakeMessage
+from tests.e2e.fakes import FakeInteraction, FakeMessage
 
 
 async def test_scenario_135_missing_view_audit_log_permission_still_logs_role_and_channel_events(e2e_env):
@@ -83,8 +83,8 @@ async def test_scenario_137_historical_sync_paginates_cursor_until_empty_marks_c
     for _ in range(4):
         await cog.historical_sync_loop.coro(cog)
 
-    state = await db.archive.get_sync_state(guild.id, refs["general"].id)
-    assert state["is_completed"] is True
+    states = await db.archive.get_sync_states_for_guild(guild.id)
+    assert states[refs["general"].id]["is_completed"] is True
     for mid in range(1001, 1006):
         assert (await db.archive.get_message(mid)) is not None
 
@@ -221,7 +221,7 @@ async def test_scenario_142_presence_cog_rotates_all_categories_and_falls_back_o
     assert len(bot.presence_history) == 4
 
     # Populate elite & monthly game stats, then run elites & games ticks.
-    await db.elites.log_elite_win(alice.id, guild.id, "spotify", datetime.date(2026, 12, 7))
+    await db.elites.log_elite_wins_batch([(alice.id, guild.id, "spotify", datetime.date(2026, 12, 7))])
     await db.games.add_game_minutes(alice.id, guild.id, "WoW", 120.0)
 
     cog.current_index = 1  # elites tick, then games tick

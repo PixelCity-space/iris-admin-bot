@@ -4,7 +4,7 @@ import datetime
 
 from iris.config import Config
 from iris.discord.cogs.events import EventsCog
-from tests.e2e.harness import FakeMessage, move_member_voice
+from tests.e2e.fakes import FakeMessage, move_member_voice
 
 
 async def test_scenario_55_inactivity_sweep_assigns_s1_and_expires_s2_grace(e2e_env):

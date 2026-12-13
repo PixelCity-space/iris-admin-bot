@@ -10,8 +10,9 @@ from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.stats import StatsCog
 from iris.services.activity import ActivityProcessor
-from iris.ui.views import ModernEliteLogView, ModernProfileView
-from tests.e2e.harness import FakeInteraction, FakeMessage, move_member_voice
+from iris.ui.spotlight import ModernEliteLogView
+from iris.ui.views import ModernProfileView
+from tests.e2e.fakes import FakeInteraction, FakeMessage, move_member_voice
 
 
 def _extract_texts_and_buttons(view: discord.ui.LayoutView) -> tuple[list[str], dict[str, discord.ui.Button]]:
@@ -171,7 +172,7 @@ async def test_scenario_72_outgoing_winner_loses_role_when_category_has_zero_act
     )
 
     # Charlie won streamer last week; this week nobody streamed, only Alice listened to Spotify.
-    await db.elites.log_elite_win(charlie.id, guild.id, "streamer", datetime.date(2026, 12, 7))
+    await db.elites.log_elite_wins_batch([(charlie.id, guild.id, "streamer", datetime.date(2026, 12, 7))])
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes) VALUES ($1, $2, 0, $3, 60)",
@@ -179,10 +180,9 @@ async def test_scenario_72_outgoing_winner_loses_role_when_category_has_zero_act
         )
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
 
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     assert r_stream not in charlie.roles
     assert r_spot in alice.roles
@@ -219,10 +219,9 @@ async def test_scenario_73_winning_both_gamer_categories_logs_two_wins_cleanly(e
         )
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
 
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     wins = await db.elites.get_elite_wins(alice.id, guild.id)
     assert wins.get("gamer_total") == 1 and wins.get("gamer_variety") == 1
@@ -254,7 +253,6 @@ async def test_scenario_74_deleted_elite_role_in_guild_does_not_abort_other_cate
         )
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
 
     # Simulate create_role blocked by missing manage_roles while add_roles still works on existing roles
     async def forbidden_create_role(**kwargs):
@@ -262,7 +260,7 @@ async def test_scenario_74_deleted_elite_role_in_guild_does_not_abort_other_cate
 
     monkeypatch.setattr(guild, "create_role", forbidden_create_role)
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     assert r_spot in alice.roles
     assert (await db.elites.get_elite_wins(alice.id, guild.id)).get("spotify") == 1
@@ -271,7 +269,7 @@ async def test_scenario_74_deleted_elite_role_in_guild_does_not_abort_other_cate
 async def test_scenario_75_goat_ranking_handles_departed_member_gracefully(e2e_env):
     bot, guild, db, refs = e2e_env
     alice = guild.add_member(111, "alice")
-    await db.elites.log_elite_win(99999, guild.id, "spotify", datetime.date(2026, 11, 9))
+    await db.elites.log_elite_wins_batch([(99999, guild.id, "spotify", datetime.date(2026, 11, 9))])
 
     cog = ElitesCog(bot)
     inter = FakeInteraction(
@@ -325,9 +323,8 @@ async def test_scenario_90_zero_value_categories_never_produce_winners(e2e_env, 
     }
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     assert await db.elites.get_elite_wins(alice.id, guild.id) == {}
 
@@ -408,9 +405,8 @@ async def test_scenario_92_repeat_winner_keeps_role_without_remove_or_readd(e2e_
     monkeypatch.setattr(alice, "add_roles", spy_add)
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     assert r_spot in alice.roles
     assert (await db.elites.get_elite_wins(alice.id, guild.id)).get("spotify") == 1
@@ -472,7 +468,7 @@ async def test_scenario_94_reaction_spam_per_message_dedup_and_cooldown_enforced
 
     t0 = datetime.datetime(2026, 12, 13, 19, 0, tzinfo=datetime.timezone.utc)
     now_ref = {"t": t0}
-    monkeypatch.setattr("iris.discord.cogs.events.utc_now", lambda: now_ref["t"])
+    monkeypatch.setattr("iris.services.activity.utc_now", lambda: now_ref["t"])
 
     cog = EventsCog(bot)
 
@@ -516,7 +512,7 @@ async def test_scenario_95_copy_paste_repeated_words_and_duplicate_messages_bloc
 
     t0 = datetime.datetime(2026, 12, 13, 20, 0, tzinfo=datetime.timezone.utc)
     now_ref = {"t": t0}
-    monkeypatch.setattr("iris.discord.cogs.events.utc_now", lambda: now_ref["t"])
+    monkeypatch.setattr("iris.services.activity.utc_now", lambda: now_ref["t"])
 
     cog = EventsCog(bot)
 

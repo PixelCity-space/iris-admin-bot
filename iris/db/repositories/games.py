@@ -22,18 +22,31 @@ class GamesRepository(BaseRepository):
             """, normalized)
 
     async def end_game_session(self, user_id: int, guild_id: int, game_name: str):
+        ended = await self.end_game_sessions_batch([(user_id, guild_id, game_name)])
+        return ended.get((user_id, guild_id, game_name))
+
+    async def end_game_sessions_batch(
+        self, keys: list[tuple[int, int, str]]
+    ) -> dict[tuple[int, int, str], datetime.datetime]:
+        """Delete multiple active_game_sessions on a single pooled connection and return their start times."""
+        if not keys:
+            return {}
+        results: dict[tuple[int, int, str], datetime.datetime] = {}
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow(
-                """
-                DELETE FROM active_game_sessions
-                WHERE user_id = $1 AND guild_id = $2 AND game_name = $3
-                RETURNING started_at
-                """,
-                user_id,
-                guild_id,
-                game_name,
-            )
-            return row["started_at"] if row else None
+            for user_id, guild_id, game_name in keys:
+                row = await conn.fetchrow(
+                    """
+                    DELETE FROM active_game_sessions
+                    WHERE user_id = $1 AND guild_id = $2 AND game_name = $3
+                    RETURNING started_at
+                    """,
+                    user_id,
+                    guild_id,
+                    game_name,
+                )
+                if row:
+                    results[(user_id, guild_id, game_name)] = row["started_at"]
+        return results
 
     async def get_active_game_sessions(self) -> dict[tuple[int, int, str], datetime.datetime]:
         async with self.pool.acquire() as conn:
@@ -41,36 +54,66 @@ class GamesRepository(BaseRepository):
             return {(r["user_id"], r["guild_id"], r["game_name"]): r["started_at"] for r in rows}
 
     async def add_game_minutes(self, user_id: int, guild_id: int, game_name: str, minutes: float) -> None:
+        await self.add_game_minutes_batch([(user_id, guild_id, game_name, minutes)])
+
+    async def add_game_minutes_batch(self, records: list[tuple[int, int, str, float]]) -> None:
+        """Persist multiple (user_id, guild_id, game_name, minutes) increments on one pooled connection."""
+        if not records:
+            return
         today = utc_today()
         now = to_naive_utc(utc_now())
+
+        by_game: dict[tuple[int, int, str], float] = {}
+        by_daily: dict[tuple[int, int], float] = {}
+        for uid, gid, game_name, mins in records:
+            gk = (uid, gid, game_name)
+            by_game[gk] = by_game.get(gk, 0.0) + mins
+            dk = (uid, gid)
+            by_daily[dk] = by_daily.get(dk, 0.0) + mins
+
+        g_uids = [k[0] for k in by_game]
+        g_gids = [k[1] for k in by_game]
+        g_names = [k[2] for k in by_game]
+        g_nows = [now] * len(by_game)
+        g_mins = list(by_game.values())
+        g_dates = [today] * len(by_game)
+
+        d_uids = [k[0] for k in by_daily]
+        d_gids = [k[1] for k in by_daily]
+        d_cids = [0] * len(by_daily)
+        d_dates = [today] * len(by_daily)
+        d_mins = list(by_daily.values())
+
         async with self.pool.acquire() as conn:
             await conn.execute("""
-                WITH ga AS (
-                    INSERT INTO game_activity (user_id, guild_id, role_name, last_played, total_minutes)
-                    VALUES ($1, $2, $3, $4, $5)
-                    ON CONFLICT(user_id, guild_id, role_name) DO UPDATE SET
-                        last_played = EXCLUDED.last_played,
-                        total_minutes = game_activity.total_minutes + EXCLUDED.total_minutes
-                ),
-                ds AS (
-                    INSERT INTO daily_stats (user_id, guild_id, channel_id, date, game_minutes)
-                    VALUES ($1, $2, 0, $6, $5)
-                    ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
-                        game_minutes = daily_stats.game_minutes + EXCLUDED.game_minutes
-                ),
-                dgs AS (
-                    INSERT INTO daily_game_stats (user_id, guild_id, game_name, date, minutes)
-                    VALUES ($1, $2, $3, $6, $5)
-                    ON CONFLICT(user_id, guild_id, game_name, date) DO UPDATE SET
-                        minutes = daily_game_stats.minutes + EXCLUDED.minutes
-                )
-                SELECT 1
-            """, user_id, guild_id, game_name, now, minutes, today)
+                INSERT INTO game_activity (user_id, guild_id, role_name, last_played, total_minutes)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::timestamp[], $5::real[])
+                ON CONFLICT(user_id, guild_id, role_name) DO UPDATE SET
+                    last_played = EXCLUDED.last_played,
+                    total_minutes = game_activity.total_minutes + EXCLUDED.total_minutes
+            """, g_uids, g_gids, g_names, g_nows, g_mins)
+            await conn.execute("""
+                INSERT INTO daily_stats (user_id, guild_id, channel_id, date, game_minutes)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::date[], $5::real[])
+                ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
+                    game_minutes = daily_stats.game_minutes + EXCLUDED.game_minutes
+            """, d_uids, d_gids, d_cids, d_dates, d_mins)
+            await conn.execute("""
+                INSERT INTO daily_game_stats (user_id, guild_id, game_name, date, minutes)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::date[], $5::real[])
+                ON CONFLICT(user_id, guild_id, game_name, date) DO UPDATE SET
+                    minutes = daily_game_stats.minutes + EXCLUDED.minutes
+            """, g_uids, g_gids, g_names, g_dates, g_mins)
+        for gid in {k[1] for k in by_daily}:
+            self._notify_activity_mutated(gid)
 
     async def get_game_stats_report(self, guild_id: int, timeframe: str = "alltime", limit: int | None = None):
+        tf = timeframe.lower()
+        if tf not in ("monthly", "alltime"):
+            raise ValueError(f"Unsupported game stats timeframe: {timeframe!r}")
         limit_clause = f" LIMIT {int(limit)}" if limit is not None and limit > 0 else ""
         async with self.pool.acquire() as conn:
-            if timeframe == "monthly":
+            if tf == "monthly":
                 cutoff = utc_today() - datetime.timedelta(days=30)
                 return await conn.fetch(f"""
                     SELECT game_name as display_name, COUNT(DISTINCT user_id) as user_count, SUM(minutes) as total_minutes
@@ -119,15 +162,6 @@ class GamesRepository(BaseRepository):
             """, guild_id, cutoff)
             return [(r["user_id"], r["role_name"]) for r in rows]
 
-    async def remove_game_activity(self, user_id: int, guild_id: int, role_name: str) -> None:
-        async with self.pool.acquire() as conn:
-            await conn.execute(
-                "DELETE FROM game_activity WHERE user_id = $1 AND guild_id = $2 AND role_name = $3",
-                user_id,
-                guild_id,
-                role_name,
-            )
-
     async def remove_game_activities_batch(self, records: list[tuple[int, int, str]]) -> None:
         """Batch-delete inactive game_activity rows."""
         if not records:
@@ -137,13 +171,4 @@ class GamesRepository(BaseRepository):
                 "DELETE FROM game_activity WHERE user_id = $1 AND guild_id = $2 AND role_name = $3",
                 records,
             )
-
-    async def get_user_top_games(self, user_id: int, guild_id: int, limit: int = 3):
-        async with self.pool.acquire() as conn:
-            return await conn.fetch("""
-                SELECT role_name as name, total_minutes as minutes
-                FROM game_activity
-                WHERE user_id = $1 AND guild_id = $2 AND total_minutes > 0
-                ORDER BY total_minutes DESC LIMIT $3
-            """, user_id, guild_id, limit)
 

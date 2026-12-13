@@ -1,0 +1,26 @@
+[
+    {
+        "identifier": "example_roles_panel",
+        "enabled": false,
+        "mode": "buttons",
+        "row_size": 5,
+        "show_list": false,
+        "list_prefix": "▪️",
+        "list_quote": true,
+        "channel_id": 0,
+        "title": "Self-Assignable Roles",
+        "description": "Click a button below to toggle a role on or off.",
+        "thumbnail": "",
+        "image": "",
+        "color": "0x2B2D31",
+        "mappings": [
+            {
+                "emoji": "🔔",
+                "label": "Announcements",
+                "style": "primary",
+                "role_name": "Announcements"
+            }
+        ]
+    }
+]
+

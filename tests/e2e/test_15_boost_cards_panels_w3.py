@@ -10,7 +10,7 @@ from iris.config import Config, Messages
 from iris.discord.cogs.boost import BoostCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
-from tests.e2e.harness import FakeInteraction, FakeMessage
+from tests.e2e.fakes import FakeInteraction, FakeMessage
 
 
 async def test_scenario_128_boost_system_msg_uses_fetch_member_and_dedups_member_update(e2e_env, monkeypatch):

@@ -5,12 +5,14 @@ import datetime
 import time
 
 from iris.config import Config
-from iris.discord.members import get_linked_accounts
-from iris.services.voice_rules import VoiceRules, VoiceSession
-from iris.utils import ensure_utc, utc_now
+from iris.config.logging import log
+from iris.services.voice_rules import VoiceSession
+from iris.utils import ensure_utc, utc_now, utc_today
 
 _RANK_CACHE_TTL_SECONDS = 30.0
 _RANK_CACHE_MAX = 512
+_LEADERBOARD_CACHE_TTL_SECONDS = 30.0
+_LEADERBOARD_CACHE_MAX = 64
 
 
 @dataclass(frozen=True)
@@ -43,10 +45,71 @@ class StatsEngine:
     def __init__(self, db, bot=None):
         self.db = db
         self.bot = bot
-        self._rank_cache: OrderedDict[tuple[int, int, int | None], tuple[float, int]] = OrderedDict()
+        self._rank_cache: OrderedDict[tuple[int, int, int | None, int], tuple[float, int]] = OrderedDict()
+        self._leaderboard_cache: OrderedDict[tuple[int, int | None, int, int], tuple[float, dict[int, dict]]] = OrderedDict()
+
+    def _get_activity_epoch(self, guild_id: int) -> int:
+        return self.db.get_activity_epoch(guild_id)
+
+    def _get_cached_leaderboard(self, guild_id: int, days: int | None, limit: int) -> dict[int, dict] | None:
+        key = (guild_id, days, limit, self._get_activity_epoch(guild_id))
+        entry = self._leaderboard_cache.get(key)
+        if entry is None:
+            return None
+        ts, data = entry
+        if (time.monotonic() - ts) < _LEADERBOARD_CACHE_TTL_SECONDS:
+            self._leaderboard_cache.move_to_end(key)
+            return {uid: dict(stats) for uid, stats in data.items()}
+        self._leaderboard_cache.pop(key, None)
+        return None
+
+    def _set_cached_leaderboard(self, guild_id: int, days: int | None, limit: int, data: dict[int, dict]) -> None:
+        key = (guild_id, days, limit, self._get_activity_epoch(guild_id))
+        self._leaderboard_cache[key] = (time.monotonic(), {uid: dict(stats) for uid, stats in data.items()})
+        self._leaderboard_cache.move_to_end(key)
+        while len(self._leaderboard_cache) > _LEADERBOARD_CACHE_MAX:
+            self._leaderboard_cache.popitem(last=False)
+
+    async def _flush_buffered_activity(self) -> None:
+        if self.bot is None:
+            return
+        tracker = self.bot.activity_tracker
+        if tracker.has_pending_activity:
+            await tracker.flush_pending_activity()
+
+    def _apply_pending_activity(self, guild_id: int, days: int | None, data: dict[int, dict]) -> None:
+        if self.bot is None:
+            return
+        tracker = self.bot.activity_tracker
+        if days is None:
+            pending_iter = tracker._pending_user_updates.values()
+            for uid, gid, _ts, _joined, msg_inc, rx_inc, media_inc, pts_inc in pending_iter:
+                if gid != guild_id:
+                    continue
+                bucket = data.setdefault(
+                    uid,
+                    {"messages": 0, "reactions": 0, "voice": 0.0, "points": 0.0, "stream": 0.0, "media": 0},
+                )
+                bucket["messages"] += msg_inc
+                bucket["reactions"] += rx_inc
+                bucket["media"] = bucket.get("media", 0) + media_inc
+                bucket["points"] += pts_inc
+        else:
+            cutoff = utc_today() - datetime.timedelta(days=days)
+            for uid, gid, _cid, d_date, msg_inc, rx_inc, media_inc, pts_inc in tracker._pending_daily_updates.values():
+                if gid != guild_id or d_date < cutoff:
+                    continue
+                bucket = data.setdefault(
+                    uid,
+                    {"messages": 0, "reactions": 0, "voice": 0.0, "points": 0.0, "stream": 0.0, "media": 0},
+                )
+                bucket["messages"] += msg_inc
+                bucket["reactions"] += rx_inc
+                bucket["media"] = bucket.get("media", 0) + media_inc
+                bucket["points"] += pts_inc
 
     def _get_cached_rank(self, guild_id: int, user_id: int, days: int | None) -> int | None:
-        key = (guild_id, user_id, days)
+        key = (guild_id, user_id, days, self._get_activity_epoch(guild_id))
         entry = self._rank_cache.get(key)
         if entry is None:
             return None
@@ -60,21 +123,11 @@ class StatsEngine:
     def _set_cached_rank(self, guild_id: int, user_id: int, days: int | None, rank: int | None) -> None:
         if rank is None:
             return
-        key = (guild_id, user_id, days)
+        key = (guild_id, user_id, days, self._get_activity_epoch(guild_id))
         self._rank_cache[key] = (time.monotonic(), rank)
         self._rank_cache.move_to_end(key)
         while len(self._rank_cache) > _RANK_CACHE_MAX:
             self._rank_cache.popitem(last=False)
-
-    def _resolve_voice_tier(self, guild, main_id: int) -> tuple[float, bool]:
-        session_key = (guild.id, main_id)
-        if self.bot and session_key in self.bot.voice_tracker.active_sessions:
-            sess = self.bot.voice_tracker.active_sessions[session_key]
-            return sess.multiplier, bool(sess.is_streaming)
-
-        linked_accounts = get_linked_accounts(guild, main_id)
-        tier, is_streaming, _ = VoiceRules.get_best_tier(linked_accounts)
-        return tier, bool(is_streaming)
 
     async def get_leaderboard(
         self,
@@ -83,15 +136,41 @@ class StatsEngine:
         timeframe: str = "alltime",
         live_voice_sessions: dict[tuple[int, int], VoiceSession] | None = None,
     ) -> tuple[list[LeaderboardEntry], UserProfileStats | None]:
-        days = {"weekly": 7, "monthly": Config.SOCIAL_STATS_DAYS, "alltime": None}.get(timeframe.lower(), None)
+        if user is not None:
+            await self._flush_buffered_activity()
+        tf = timeframe.lower()
+        if tf == "weekly":
+            days = 7
+        elif tf == "monthly":
+            days = Config.SOCIAL_STATS_DAYS
+        elif tf == "alltime":
+            days = None
+        else:
+            raise ValueError(f"Unsupported leaderboard timeframe: {timeframe!r}")
         excluded_ids = list(Config.USER_MAPPING.keys())
 
-        data = await self.db.activity.get_leaderboard_data(
-            guild.id,
-            days,
-            limit=Config.LEADERBOARD_LIMIT,
-            excluded_user_ids=excluded_ids or None,
+        live_guild_count = (
+            sum(1 for (sess_gid, _mid) in live_voice_sessions if sess_gid == guild.id)
+            if live_voice_sessions
+            else 0
         )
+        fetch_limit = Config.LEADERBOARD_LIMIT + max(25, live_guild_count)
+
+        data = self._get_cached_leaderboard(guild.id, days, fetch_limit)
+        if data is None:
+            log.debug(f"Leaderboard cache MISS: guild={guild.id}, days={days}, limit={fetch_limit}")
+            data = await self.db.activity.get_leaderboard_data(
+                guild.id,
+                days,
+                limit=fetch_limit,
+                excluded_user_ids=excluded_ids or None,
+            )
+            self._set_cached_leaderboard(guild.id, days, fetch_limit, data)
+        else:
+            log.debug(f"Leaderboard cache HIT: guild={guild.id}, days={days}, limit={fetch_limit}")
+        if user is None:
+            self._apply_pending_activity(guild.id, days, data)
+
         now_utc = utc_now()
 
         if excluded_ids:
@@ -236,24 +315,6 @@ class StatsEngine:
             joined_at=u_raw.get("joined_at") if u_raw else None,
         )
 
-    async def get_user_profile(
-        self,
-        guild,
-        user,
-        timeframe: str = "alltime",
-        live_voice_sessions: dict[tuple[int, int], VoiceSession] | None = None,
-    ) -> UserProfileStats:
-        """Fetch only the caller's profile and rank without scanning the Top 10 leaderboard."""
-        days = {"weekly": 7, "monthly": Config.SOCIAL_STATS_DAYS, "alltime": None}.get(timeframe.lower(), None)
-        excluded_ids = list(Config.USER_MAPPING.keys())
-        user_id = Config.get_main_id(user.id)
-        now_utc = utc_now()
-
-        u_raw = await self.db.activity.get_user_data(user_id, guild.id)
-        return await self._build_non_top_profile(
-            guild, user, user_id, days, excluded_ids, u_raw, live_voice_sessions, now_utc
-        )
-
     async def get_full_profile_bundle(
         self,
         guild,
@@ -263,16 +324,20 @@ class StatsEngine:
         chart_days: int = 7,
     ) -> dict:
         """Load complete /me profile data using a single pooled DB connection."""
+        await self._flush_buffered_activity()
         user_id = Config.get_main_id(user.id)
         excluded_ids = list(Config.USER_MAPPING.keys())
+
         now_utc = utc_now()
 
+        cached_rank = self._get_cached_rank(guild.id, user_id, None)
         bundle = await self.db.activity.get_user_profile_bundle(
             user_id,
             guild.id,
             social_days=social_days,
             chart_days=chart_days,
             excluded_user_ids=excluded_ids or None,
+            include_rank=(cached_rank is None),
         )
         if bundle is None:
             u_raw = None
@@ -285,8 +350,11 @@ class StatsEngine:
             daily_activity = []
         else:
             u_raw = bundle["u_raw"]
-            rank = bundle["rank"]
-            self._set_cached_rank(guild.id, user_id, None, rank)
+            if cached_rank is not None:
+                rank = cached_rank
+            else:
+                rank = bundle["rank"]
+                self._set_cached_rank(guild.id, user_id, None, rank)
             social = bundle["social"]
             partners = bundle["partners"]
             top_games = bundle["top_games"]

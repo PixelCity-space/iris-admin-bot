@@ -9,8 +9,9 @@ from iris.config import Config
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.stats import StatsCog
 from iris.services.voice_rules import VoiceSession
-from iris.ui.views import ModernEliteLogView, ModernElitesView, ModernLeaderboardView, ModernProfileView
-from tests.e2e.harness import FakeInteraction
+from iris.ui.spotlight import ModernEliteLogView, ModernElitesView
+from iris.ui.views import ModernLeaderboardView, ModernProfileView
+from tests.e2e.fakes import FakeInteraction
 
 
 def _extract_view_texts_and_buttons(view: discord.ui.LayoutView) -> tuple[list[str], dict[str, discord.ui.Button]]:
@@ -39,7 +40,11 @@ async def test_scenario_21_me_builds_full_profile_without_leaderboard_scan(e2e_e
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=120.0)
     await db.activity.add_spotify_minutes(alice.id, guild.id, 45.0)
     await db.activity.log_reaction_interaction(alice.id, bob.id, guild.id, refs["general"].id, 10, "🔥")
-    await db.voice.record_voice_overlaps(alice.id, guild.id, [(bob.id, 30.0)])
+    t_now = datetime.datetime.now(datetime.timezone.utc)
+    await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, t_now - datetime.timedelta(minutes=30), 2.0, False, None)
+    await db.voice.finalize_voice_session_tx(
+        alice.id, guild.id, refs["voice1"].id, t_now, 2.0, False, None, True, overlap_fn=lambda _s: [(bob.id, 30.0)]
+    )
     await db.games.add_game_minutes(alice.id, guild.id, "WoW", 90.0)
 
     bot.voice_tracker.active_sessions[(guild.id, alice.id)] = VoiceSession(
@@ -235,7 +240,7 @@ async def test_scenario_27_excluded_top_candidate_skipped_for_next_eligible(e2e_
         )
 
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     last_elites = await db.elites.get_last_elites(guild.id)
     assert last_elites["spotify"] == bob.id
@@ -262,11 +267,11 @@ async def test_scenario_28_multi_category_monday_win_triggers_goat_role(e2e_env,
     )
 
     # Seed 3 historical wins in prior weeks -> winning 2 categories today hits 5!
-    for i in range(3):
-        await db.elites.log_elite_win(alice.id, guild.id, "spotify", datetime.date(2026, 11, 2 + i * 7))
+    await db.elites.log_elite_wins_batch(
+        [(alice.id, guild.id, "spotify", datetime.date(2026, 11, 2 + i * 7)) for i in range(3)]
+    )
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.timezone.utc)
-    monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)
     async with db.pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes, stream_minutes) VALUES ($1, $2, 0, $3, 100, 80)",
@@ -274,7 +279,7 @@ async def test_scenario_28_multi_category_monday_win_triggers_goat_role(e2e_env,
         )
 
     cog = ElitesCog(bot)
-    await cog._run_elite_logic(guild)
+    await cog.service.run_weekly_elites(guild, now=monday)
 
     assert r_spot in alice.roles and r_stream in alice.roles
     assert r_hof in alice.roles
@@ -298,8 +303,9 @@ async def test_scenario_29_elites_command_midweek_and_tab_switch(e2e_env, monkey
             "INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes) VALUES ($1, $2, 0, $3, 120)",
             bob.id, guild.id, today_d,
         )
-    for w in range(5):
-        await db.elites.log_elite_win(bob.id, guild.id, "spotify", datetime.date(2026, 11, 2 + w * 7))
+    await db.elites.log_elite_wins_batch(
+        [(bob.id, guild.id, "spotify", datetime.date(2026, 11, 2 + w * 7)) for w in range(5)]
+    )
 
     cog = ElitesCog(bot)
     inter = FakeInteraction(guild, alice)

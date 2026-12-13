@@ -109,15 +109,21 @@ DATABASE_URL=postgresql://user:password@localhost:5432/iris
 
 ### Configuration
 
-All runtime behavior lives inside `config/`:
+Instance configs live inside `config/*.json` (gitignored) with clean tracked templates in `config/*.example.json`. Bootstrap and validate them before running the bot:
 
-- `config/bot.json`: guild/admin/AFK channel IDs, Stage 1/2 & Basic Member roles, `user_mapping` (alt ID to main ID), and `ui.default_games` (substring to role suffix).
-- `config/activity.json`: message/reaction/voice/stream/media scoring multipliers and day/minute thresholds.
-- `config/elites.json`: role IDs and colors for the 5 weekly categories and Hall of Fame.
-- `config/notifications.json`: shared `notification_defaults` plus `welcome`, `leave`, and `boost` card layouts.
-- `config/logging.json`: global/per-event log channels, bot filtering, and archive retention/backfill cadence.
-- `config/reaction_roles.json`: reaction and button role panels.
-- `config/emojis.json`: optional custom emoji strings overriding Unicode defaults.
+```bash
+python main.py --init    # Copies .env.example -> .env and config/*.example.json -> config/*.json (never overwrites)
+python main.py --check   # Validates config types, regexes, locales, emojis, and required IDs
+```
+
+- See **[config/README.md](config/README.md)** for a 5-minute quickstart, full field reference, and placeholder cheatsheet:
+  - `config/bot.json`: guild/admin/AFK/excluded channels, Stage 1/2 & Basic Member roles (`role_sync`), `user_mapping`, `ui.default_games`.
+  - `config/activity.json`: message/reaction/voice/stream/media scoring multipliers and day/minute thresholds.
+  - `config/elites.json`: role IDs, names, colors, and retirement rules for Weekly Spotlight and Hall of Fame.
+  - `config/notifications.json`: shared `notification_defaults` plus `welcome`, `leave`, and `boost` card layouts.
+  - `config/logging.json`: global/per-event log channels, DB slow-query telemetry, and archive retention/backfill cadence.
+  - `config/reaction_roles.json`: reaction and button role panels.
+  - `config/emojis.json`: optional custom emoji strings overriding Unicode defaults.
 
 ### Running
 

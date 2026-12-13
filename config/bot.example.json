@@ -1,0 +1,66 @@
+{
+    "channels": {
+        "guild_id": 0,
+        "admin_id": 0,
+        "afk_id": 0,
+        "excluded": []
+    },
+    "roles": {
+        "stage_1_id": 0,
+        "stage_2_id": 0,
+        "basic_member_role_id": 0,
+        "elite_exclude_role_id": 0,
+        "basic_member_excluded_roles": [],
+        "role_sync": {
+            "stage_1": {
+                "enabled": true,
+                "name": "Inactive",
+                "color": "0x4B5563"
+            },
+            "stage_2": {
+                "enabled": true,
+                "name": "Returning",
+                "color": "0xEAB308"
+            },
+            "basic_member": {
+                "enabled": true,
+                "name": "Member",
+                "color": "0x38BDF8"
+            }
+        }
+    },
+    "ui": {
+        "prefix": "!",
+        "suffix": "_iris",
+        "leaderboard_limit": 10,
+        "report_log_limit": 300,
+        "default_games": {
+            "Dota": "Dota2",
+            "World of Warcraft": "WoW",
+            "Stellaris": "Stellaris"
+        },
+        "color_primary": "0x3498DB",
+        "color_success": "0x2ECC71",
+        "color_warning": "0xFEE75C",
+        "color_danger": "0xED4245",
+        "color_accent": "0xEB459E",
+        "language": "en",
+        "default_stream_name": "Screen",
+        "game_role_prefix": "",
+        "presence_rotation_minutes": 5,
+        "presence_rotation": [
+            "stats",
+            "elites",
+            "games",
+            "sassy"
+        ]
+    },
+    "media": {
+        "patterns": [
+            "https?://(?:www\\.)?(?:youtube\\.com|youtu\\.be|tiktok\\.com|imgur\\.com|instagram\\.com|giphy\\.com|media\\.giphy\\.com|tenor\\.com|fb\\.watch|facebook\\.com|fbcdn\\.net)/[^\\s]+",
+            "https?://[^\\s]+\\.(?:jpg|jpeg|png|gif|webp|mp4|webm|mov)(?:\\?[^\\s]+)?"
+        ]
+    },
+    "user_mapping": {}
+}
+

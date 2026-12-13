@@ -7,7 +7,7 @@ import discord
 
 from iris.config import Config, log
 from iris.discord.members import get_linked_accounts
-from iris.discord.role_sync import ensure_guild_role
+from iris.discord.role_sync import ensure_guild_role, safe_edit_member_roles
 from iris.utils import ensure_utc, parse_color, utc_now
 
 _STAGE2_CACHE_MAX = 5000
@@ -25,6 +25,7 @@ class InactivityService:
         self.bot = bot
         self._stage2_returned_at: OrderedDict[tuple[int, int], object] = OrderedDict()
         self._warned_missing_stage1: set[int] = set()
+        self._warned_missing_basic: set[int] = set()
 
     def _cache_stage2_returned_at(self, key: tuple[int, int], value: object) -> None:
         self._stage2_returned_at[key] = value
@@ -84,6 +85,10 @@ class InactivityService:
         stage1_role = member.guild.get_role(Config.STAGE_1_ROLE_ID)
         stage2_role = member.guild.get_role(Config.STAGE_2_ROLE_ID)
         if not stage1_role and not stage2_role:
+            log.debug(
+                f"Stage role sync skipped in {member.guild.name}: neither Stage 1 ({Config.STAGE_1_ROLE_ID}) "
+                f"nor Stage 2 ({Config.STAGE_2_ROLE_ID}) role found."
+            )
             return
 
         all_linked = get_linked_accounts(member.guild, main_id, member)
@@ -98,39 +103,52 @@ class InactivityService:
             if cache_key in self._stage2_returned_at:
                 returned_at = self._stage2_returned_at[cache_key]
             else:
-                data = await self.db.activity.get_user_data(main_id, member.guild.id)
-                returned_at = data.get("returned_at") if data else None
+                returned_at = await self.db.activity.get_returned_at(main_id, member.guild.id)
                 self._cache_stage2_returned_at(cache_key, returned_at)
         now = utc_now()
+        set_returned_now = False
+        cleared_returned = False
 
         for m in all_linked:
             if stage1_role and stage1_role in m.roles:
-                try:
-                    role_ops = [m.remove_roles(stage1_role)]
-                    if stage2_role and stage2_role not in m.roles:
-                        role_ops.append(m.add_roles(stage2_role))
-                    await asyncio.gather(*role_ops)
-                    await self.db.activity.set_returned_at(main_id, member.guild.id, now)
-                    self._cache_stage2_returned_at(cache_key, now)
-                except discord.Forbidden:
-                    log.warning(f"Forbidden: Could not toggle Stage 1/2 roles for {m.display_name} in {member.guild.name}.")
+                add_roles = (stage2_role,) if (stage2_role and stage2_role not in m.roles) else ()
+                if await safe_edit_member_roles(
+                    m, add=add_roles, remove=(stage1_role,), role_label="Stage 1/2 roles"
+                ):
+                    set_returned_now = True
             elif stage2_role and stage2_role in m.roles and returned_at:
                 delta = now - ensure_utc(returned_at)
                 if 60 <= delta.total_seconds() <= (Config.STAGE_2_GRACE_DAYS * 24 * 3600):
-                    try:
-                        await m.remove_roles(stage2_role)
-                        await self.db.activity.set_returned_at(main_id, member.guild.id, None)
-                        self._stage2_returned_at.pop(cache_key, None)
-                    except discord.Forbidden:
-                        log.warning(f"Forbidden: Could not remove Stage 2 role from {m.display_name} in {member.guild.name}.")
+                    if await safe_edit_member_roles(m, remove=(stage2_role,), role_label="Stage 2 role"):
+                        cleared_returned = True
 
-    async def check_basic_member_award(self, member: discord.Member) -> None:
+        if set_returned_now:
+            await self.db.activity.set_returned_at(main_id, member.guild.id, now)
+            self._cache_stage2_returned_at(cache_key, now)
+            log.info(f"Inactivity transition: main={main_id} moved Stage 1 -> Stage 2 in {member.guild.name}.")
+        elif cleared_returned:
+            await self.db.activity.set_returned_at(main_id, member.guild.id, None)
+            self._stage2_returned_at.pop(cache_key, None)
+            log.info(f"Inactivity transition: main={main_id} cleared Stage 2 grace in {member.guild.name}.")
+
+    async def check_basic_member_award(
+        self,
+        member: discord.Member,
+        qualified_minutes: float | None = None,
+    ) -> None:
         if Config.BASIC_MEMBER_THRESHOLD_MINS == 0:
             return
 
         role = member.guild.get_role(Config.BASIC_MEMBER_ROLE_ID)
         if not role:
+            if member.guild.id not in self._warned_missing_basic:
+                self._warned_missing_basic.add(member.guild.id)
+                log.warning(
+                    f"Basic Member check skipped in {member.guild.name} ({member.guild.id}): "
+                    f"role {Config.BASIC_MEMBER_ROLE_ID} not found."
+                )
             return
+        self._warned_missing_basic.discard(member.guild.id)
 
         main_id = Config.get_main_id(member.id)
         excluded_set = set(Config.BASIC_MEMBER_EXCLUDED_ROLES)
@@ -140,25 +158,30 @@ class InactivityService:
             if role not in m.roles and not any(r.id in excluded_set for r in m.roles)
         ]
         if not eligible:
+            log.debug(f"Basic member check skipped for main={main_id} in {member.guild.name}: already has role or excluded.")
             return
 
-        current_data = await self.db.activity.get_user_data(main_id, member.guild.id)
-        if not current_data:
-            return
-
-        qual_mins = current_data.get("qualified_voice_minutes", 0)
+        if qualified_minutes is None:
+            current_data = await self.db.activity.get_user_data(main_id, member.guild.id)
+            if not current_data:
+                log.debug(
+                    f"Basic member check skipped for main={main_id} in {member.guild.name}: no user_activity row found."
+                )
+                return
+            qual_mins = current_data.get("qualified_voice_minutes", 0)
+        else:
+            qual_mins = qualified_minutes
         if qual_mins < Config.BASIC_MEMBER_THRESHOLD_MINS:
+            log.debug(
+                f"Basic member threshold not met for main={main_id} in {member.guild.name}: "
+                f"{qual_mins:.1f}/{Config.BASIC_MEMBER_THRESHOLD_MINS} mins."
+            )
             return
 
         for m in eligible:
-            try:
-                await m.add_roles(role)
+            if await safe_edit_member_roles(m, add=(role,), role_label="Basic Member role"):
                 log.info(f"Awarded Basic Member role to {m.display_name} ({m.id}) - Qualified: {int(qual_mins)} mins")
                 await self.db.history.log_role(main_id, member.guild.id, role.name, action="ADDED")
-            except discord.Forbidden:
-                log.warning(
-                    f"Forbidden: Could not award Basic Member role '{role.name}' to {m.display_name} ({m.id}) in {member.guild.name}."
-                )
 
     async def run_inactivity_check(self, guilds) -> None:
         now = utc_now()
@@ -175,53 +198,50 @@ class InactivityService:
             self._warned_missing_stage1.discard(guild.id)
 
             data = await self.db.activity.get_inactive_users(guild.id, Config.STAGE_1_DAYS)
-            sem = asyncio.Semaphore(5)
+            sem = asyncio.Semaphore(3)
             uids_to_clear: set[int] = set()
+            member_ops: list[tuple[int, dict, discord.Member]] = []
+            for uid, d in data.items():
+                if Config.get_main_id(uid) != uid:
+                    continue
+                for m in get_linked_accounts(guild, uid):
+                    member_ops.append((uid, d, m))
+            pace_delay = 0.05 if len(member_ops) > 10 else 0.0
 
             async def _process_member_inactivity(uid: int, d: dict, m: discord.Member) -> None:
                 inactive_days = (now - ensure_utc(d["last_active"])).days
                 async with sem:
                     if inactive_days >= Config.STAGE_1_DAYS:
                         if r1 not in m.roles:
-                            try:
-                                role_ops = [m.add_roles(r1)]
-                                if r2 and r2 in m.roles:
-                                    role_ops.append(m.remove_roles(r2))
-                                await asyncio.gather(*role_ops)
+                            remove_roles = (r2,) if (r2 and r2 in m.roles) else ()
+                            if await safe_edit_member_roles(
+                                m, add=(r1,), remove=remove_roles, role_label="Stage 1/2 role"
+                            ):
                                 uids_to_clear.add(uid)
                                 self._stage2_returned_at.pop((guild.id, uid), None)
                                 log.info(
                                     f"Inactivity check: Assigned Stage 1 role '{r1.name}' to {m.display_name} ({inactive_days}d inactive) in {guild.name}."
                                 )
-                            except discord.Forbidden:
-                                log.warning(
-                                    f"Forbidden: Could not assign Stage 1 role '{r1.name}' to {m.display_name} ({m.id}) in {guild.name}."
-                                )
+                            if pace_delay:
+                                await asyncio.sleep(pace_delay)
                     elif d["returned_at"]:
                         if (now - ensure_utc(d["returned_at"])).days >= Config.STAGE_2_GRACE_DAYS:
                             removed = True
                             if r2 and r2 in m.roles:
-                                try:
-                                    await m.remove_roles(r2)
+                                removed = await safe_edit_member_roles(
+                                    m, remove=(r2,), role_label="Stage 2 role"
+                                )
+                                if removed:
                                     log.info(
                                         f"Inactivity check: Removed expired Stage 2 role '{r2.name}' from {m.display_name} in {guild.name}."
                                     )
-                                except discord.Forbidden:
-                                    removed = False
-                                    log.warning(
-                                        f"Forbidden: Could not remove Stage 2 role '{r2.name}' from {m.display_name} ({m.id}) in {guild.name}."
-                                    )
+                                if pace_delay:
+                                    await asyncio.sleep(pace_delay)
                             if removed:
                                 uids_to_clear.add(uid)
                                 self._stage2_returned_at.pop((guild.id, uid), None)
 
-            coros = []
-            for uid, d in data.items():
-                if Config.get_main_id(uid) != uid:
-                    continue
-                for m in get_linked_accounts(guild, uid):
-                    coros.append(_process_member_inactivity(uid, d, m))
-            if coros:
-                await asyncio.gather(*coros)
+            if member_ops:
+                await asyncio.gather(*(_process_member_inactivity(uid, d, m) for uid, d, m in member_ops))
             if uids_to_clear:
                 await self.db.activity.clear_returned_at_batch(guild.id, list(uids_to_clear))
