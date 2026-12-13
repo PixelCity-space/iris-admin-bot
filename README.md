@@ -133,6 +133,26 @@ python main.py
 
 Tables and PostgreSQL performance indexes are created automatically on startup. Once the bot is online, run `!sync_iris guild` in the configured admin channel to register slash commands on your server.
 
+### Running with Docker Compose
+
+1. Create `.env` and initialize local `config/*.json` templates (without Python installed locally, you can run `--init` through Compose):
+
+```bash
+cp .env.example .env
+docker compose run --rm --no-deps iris python main.py --init
+```
+
+2. Set `DISCORD_TOKEN` in `.env` and fill in your server/channel/role IDs in `config/*.json`.
+3. Validate configuration and start both PostgreSQL and Iris:
+
+```bash
+docker compose run --rm --no-deps iris python main.py --check
+docker compose up -d --build
+docker compose logs -f iris
+```
+
+> `docker-compose.yml` wires `DATABASE_URL` automatically to the bundled `postgres` service (override with `DOCKER_DATABASE_URL` if you use an external PostgreSQL server). Keep `./config` writable so Iris can persist auto-created role IDs into `config/bot.json` and `config/elites.json`.
+
 ### Development Checks
 
 ```bash

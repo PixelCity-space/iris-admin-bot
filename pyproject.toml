@@ -13,6 +13,9 @@ dependencies = [
     "Pillow",
 ]
 
+[tool.setuptools.packages.find]
+include = ["iris*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
