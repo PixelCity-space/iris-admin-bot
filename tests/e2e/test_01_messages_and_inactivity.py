@@ -4,7 +4,7 @@ import datetime
 
 from iris.config import Config
 from iris.discord.cogs.events import EventsCog
-from iris.services.activity import ActivityProcessor
+from iris.services.activity_rules import ActivityProcessor
 from tests.e2e.fakes import FakeMessage
 
 

@@ -159,8 +159,8 @@ def draw_user_activity_chart(
         return None
 
     dates = tuple(d.strftime("%m-%d") if hasattr(d, "strftime") else str(d)[5:10] for d, _, _ in data)
-    points = tuple(round(float(p or 0), 2) for _, p, _ in data)
-    voice = tuple(round(float(v or 0), 2) for _, _, v in data)
+    points = tuple(round(float(p or 0)) for _, p, _ in data)
+    voice = tuple(round(float(v or 0)) for _, _, v in data)
     cache_key = ("user_activity", dates, points, voice, title, points_label, voice_label, y_points_label, y_voice_label)
     cached = _get_cached_chart(cache_key)
     if cached is not None:

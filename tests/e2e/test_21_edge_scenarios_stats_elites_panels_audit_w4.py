@@ -328,7 +328,7 @@ async def test_edge_35_switching_panel_from_reactions_to_buttons_edits_in_place(
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     assert len(ch.messages) == 1
     assert len(existing.edited_history) == 1
@@ -363,7 +363,7 @@ async def test_edge_36_missing_custom_emoji_name_warns_without_breaking_panel_or
 
     cog = ReactionRolesCog(bot)
     with caplog.at_level(logging.WARNING, logger="ActivityBot"):
-        await cog.init_reaction_roles()
+        await cog.service.init_panels()
 
     assert len(ch.messages) == 2
     assert any("ghost_emote" in r.message for r in caplog.records)
@@ -390,7 +390,7 @@ async def test_edge_37_deleted_old_message_during_channel_migration_posts_cleanl
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     assert len(new_ch.messages) == 1
     assert await db.reaction_roles.get_reaction_role_message(guild.id, "roles_main") == (new_ch.id, new_ch.messages[0].id)
@@ -416,7 +416,7 @@ async def test_edge_38_random_reaction_on_buttons_panel_is_ignored_cleanly(e2e_e
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     panel_msg = ch.messages[0]
 
     await cog.on_raw_reaction_add(

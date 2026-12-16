@@ -157,8 +157,8 @@ async def test_scenario_10_staggered_peers_record_bidirectional_overlaps(e2e_env
     b, a = move_member_voice(alice, None)
     await bot.voice_tracker.handle_voice_state_update(alice, b, a)
 
-    alice_partners = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["partners"]
-    bob_partners = (await db.activity.get_user_profile_bundle(bob.id, guild.id))["partners"]
+    alice_partners = (await db.stats.get_user_profile_bundle(alice.id, guild.id))["partners"]
+    bob_partners = (await db.stats.get_user_profile_bundle(bob.id, guild.id))["partners"]
     assert len(alice_partners) == 1 and alice_partners[0]["partner_id"] == bob.id
     assert abs(alice_partners[0]["overlap"] - 20.0) < 0.1
     assert len(bob_partners) == 1 and bob_partners[0]["partner_id"] == alice.id

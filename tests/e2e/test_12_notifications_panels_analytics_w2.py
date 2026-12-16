@@ -66,7 +66,7 @@ async def test_scenario_85_reaction_role_panel_channel_migration_cleans_old_and_
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     assert old_msg not in old_ch.messages
     assert len(new_ch.messages) == 1
@@ -104,7 +104,7 @@ async def test_scenario_86_disabled_panel_skipped_and_7_buttons_split_across_2_r
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     assert len(ch.messages) == 1
     view = ch.messages[0].view
@@ -137,7 +137,7 @@ async def test_scenario_87_unmapped_reaction_ignored_and_mapped_removal_strips_r
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     # Unmapped pizza reaction -> nothing changes.
     await cog.on_raw_reaction_add(

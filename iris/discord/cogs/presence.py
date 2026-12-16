@@ -97,7 +97,7 @@ class PresenceCog(commands.Cog):
 
             elif category == "games":
                 gid = Config.GUILD_ID
-                epoch = self.db.get_activity_epoch(gid)
+                epoch = self.db.get_epoch("games", gid)
                 now_mono = time.monotonic()
                 if (
                     self._top_game_cache is not None
@@ -147,10 +147,9 @@ class PresenceCog(commands.Cog):
     @presence_task.before_loop
     async def before_presence_task(self):
         await self.bot.wait_until_ready()
-        startup_ev = getattr(self.bot, "startup_reconciled", None)
-        if startup_ev is not None and self.bot.get_cog("EventsCog") is not None:
+        if self.bot.startup_reconciled is not None and self.bot.get_cog("EventsCog") is not None:
             try:
-                await asyncio.wait_for(startup_ev.wait(), timeout=60.0)
+                await asyncio.wait_for(self.bot.startup_reconciled.wait(), timeout=60.0)
             except asyncio.TimeoutError:
                 log.warning("PresenceCog startup wait timed out waiting for EventsCog reconciliation.")
 

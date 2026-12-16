@@ -9,14 +9,13 @@ from collections import OrderedDict
 import discord
 
 from iris.config import Config, log
+from iris.discord.checks import is_channel_excluded
 from iris.services.activity_buffer import ActivityBuffer
 from iris.services.activity_rules import ActivityProcessor
 from iris.utils import utc_now
 
 _MISSING_MSG_TTL_SECONDS = 60.0
 _MISSING_MSG_CACHE_MAX = 2000
-
-__all__ = ["ActivityBuffer", "ActivityProcessor", "ActivityTracker"]
 
 
 class ActivityTracker:
@@ -32,26 +31,6 @@ class ActivityTracker:
         self._missing_msg_cache: OrderedDict[int, float] = OrderedDict()
         self._inflight_author_lookups: dict[int, asyncio.Task] = {}
         self._fetch_message_sem = asyncio.Semaphore(5)
-
-    @property
-    def buffering_enabled(self) -> bool:
-        return self.buffer.enabled
-
-    @buffering_enabled.setter
-    def buffering_enabled(self, value: bool) -> None:
-        self.buffer.enabled = value
-
-    @property
-    def has_pending_activity(self) -> bool:
-        return self.buffer.has_pending
-
-    @staticmethod
-    def _log_flush_task_error(task: asyncio.Task) -> None:
-        ActivityBuffer.log_flush_task_error(task)
-
-    async def flush_pending_activity(self) -> None:
-        """Flush buffered activity increments to PostgreSQL."""
-        await self.buffer.flush()
 
     @property
     def db(self):
@@ -188,7 +167,7 @@ class ActivityTracker:
         """Score a guild message, persist activity stats, and update inactivity stage roles."""
         if message.author.bot or not message.guild:
             return
-        if Config.is_channel_excluded(message.channel):
+        if is_channel_excluded(message.channel):
             log.debug(f"Ignored message {message.id} in excluded channel {message.channel.id} (guild={message.guild.id}).")
             return
 
@@ -206,7 +185,7 @@ class ActivityTracker:
         points = ActivityProcessor.calculate_message_points(message.content, normalized_content=normalized)
         joined_at = getattr(message.author, "joined_at", None)
 
-        if self.buffering_enabled:
+        if self.buffer.enabled:
             media_inc = 1 if has_media else 0
             total_points = points + (Config.POINTS_MEDIA_BONUS if has_media else 0)
             self.buffer.enqueue_activity(
@@ -233,18 +212,21 @@ class ActivityTracker:
 
     async def handle_raw_reaction_add(self, payload) -> None:
         """Award reaction points/interaction stats subject to cooldown and per-message dedup."""
-        if not payload.guild_id or Config.is_channel_excluded(payload.channel_id):
+        if not payload.guild_id or is_channel_excluded(payload.channel_id):
             return
         guild = self.bot.get_guild(payload.guild_id)
-        if not guild or Config.is_channel_excluded(payload.channel_id, guild):
+        if not guild or is_channel_excluded(payload.channel_id, guild):
             return
 
         member = payload.member or guild.get_member(payload.user_id)
         if member is None:
             try:
                 member = await guild.fetch_member(payload.user_id)
-            except (discord.NotFound, discord.Forbidden) as e:
-                log.debug(f"Could not fetch reacting user {payload.user_id} in {guild.name}: {e}")
+            except discord.Forbidden as e:
+                log.warning(f"Forbidden fetching reacting user {payload.user_id} in {guild.name}: {e}")
+                return
+            except discord.NotFound as e:
+                log.debug(f"Reacting user {payload.user_id} not found in {guild.name}: {e}")
                 return
         if member.bot:
             return
@@ -259,7 +241,7 @@ class ActivityTracker:
             return
 
         joined_at = getattr(member, "joined_at", None)
-        if self.buffering_enabled:
+        if self.buffer.enabled:
             self.buffer.enqueue_activity(
                 user_id=main_id,
                 guild_id=guild.id,
@@ -288,7 +270,7 @@ class ActivityTracker:
         if author_info and not author_info[1]:
             target_main_id = Config.get_main_id(author_info[0])
             if target_main_id != main_id:
-                if self.buffering_enabled:
+                if self.buffer.enabled:
                     self.buffer.enqueue_reaction_log(
                         main_id,
                         target_main_id,

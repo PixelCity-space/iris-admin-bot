@@ -25,8 +25,13 @@ class AnalyticsService:
         self.db = db
         self._analysis_cache: OrderedDict[tuple[int, str, int | None, int], tuple[float, bytes, str]] = OrderedDict()
 
+    def _epoch_for_chart(self, guild_id: int, chart_type: str) -> int:
+        if chart_type in ("voice", "dedication"):
+            return self.db.get_epoch("voice", guild_id)
+        return self.db.get_epoch("archive", guild_id)
+
     def _get_cached_analysis(self, guild_id: int, chart_type: str, days: int | None) -> tuple[bytes, str] | None:
-        epoch = self.db.get_activity_epoch(guild_id)
+        epoch = self._epoch_for_chart(guild_id, chart_type)
         key = (guild_id, chart_type, days, epoch)
         entry = self._analysis_cache.get(key)
         if entry is None:
@@ -41,7 +46,7 @@ class AnalyticsService:
     def _store_cached_analysis(
         self, guild_id: int, chart_type: str, days: int | None, png_bytes: bytes, fname: str
     ) -> None:
-        epoch = self.db.get_activity_epoch(guild_id)
+        epoch = self._epoch_for_chart(guild_id, chart_type)
         key = (guild_id, chart_type, days, epoch)
         self._analysis_cache[key] = (time.monotonic(), png_bytes, fname)
         self._analysis_cache.move_to_end(key)
@@ -79,6 +84,7 @@ class AnalyticsService:
         if chart_type == "peak":
             data = await self.db.analytics.get_peak_activity_raw(guild_id, days)
             if not data:
+                log.debug(f"/server-analysis returned no DB rows: guild={guild_id}, type={chart_type}, days={days}")
                 return None
 
             day_names = [getattr(Messages, f"DAY_{i}") for i in range(7)]
@@ -92,6 +98,7 @@ class AnalyticsService:
                 cbar_label=Messages.VIS_EVENTS,
             )
             if buf is None:
+                log.warning(f"/server-analysis chart renderer returned None: guild={guild_id}, type={chart_type}, days={days}")
                 return None
             png_bytes = buf.getvalue()
             fname = "peak_heatmap.png"
@@ -139,6 +146,7 @@ class AnalyticsService:
         fetcher, mapper, title, x_lbl, y_lbl, fname, suffix = bar_specs[chart_type]
         raw_data = await fetcher(guild_id, days)
         if not raw_data:
+            log.debug(f"/server-analysis returned no DB rows: guild={guild_id}, type={chart_type}, days={days}")
             return None
 
         buf = await render_chart_async(
@@ -150,6 +158,7 @@ class AnalyticsService:
             min_suffix=suffix,
         )
         if buf is None:
+            log.warning(f"/server-analysis chart renderer returned None: guild={guild_id}, type={chart_type}, days={days}")
             return None
         png_bytes = buf.getvalue()
         self._store_cached_analysis(guild_id, chart_type, days, png_bytes, fname)

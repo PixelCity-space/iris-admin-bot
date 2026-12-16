@@ -9,7 +9,7 @@ from iris.config import Config
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.stats import StatsCog
-from iris.services.activity import ActivityProcessor
+from iris.services.activity_rules import ActivityProcessor
 from iris.ui.spotlight import ModernEliteLogView
 from iris.ui.views import ModernProfileView
 from tests.e2e.fakes import FakeInteraction, FakeMessage, move_member_voice

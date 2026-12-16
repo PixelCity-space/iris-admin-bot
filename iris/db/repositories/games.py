@@ -13,13 +13,16 @@ class GamesRepository(BaseRepository):
     async def start_game_sessions_batch(self, records: list[tuple[int, int, str, datetime.datetime]]) -> None:
         if not records:
             return
-        normalized = [(uid, gid, gname, to_naive_utc(started_at)) for (uid, gid, gname, started_at) in records]
+        uids = [r[0] for r in records]
+        gids = [r[1] for r in records]
+        gnames = [r[2] for r in records]
+        started_ats = [to_naive_utc(r[3]) for r in records]
         async with self.pool.acquire() as conn:
-            await conn.executemany("""
+            await conn.execute("""
                 INSERT INTO active_game_sessions (user_id, guild_id, game_name, started_at)
-                VALUES ($1, $2, $3, $4)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::timestamp[])
                 ON CONFLICT(user_id, guild_id, game_name) DO UPDATE SET started_at = EXCLUDED.started_at
-            """, normalized)
+            """, uids, gids, gnames, started_ats)
 
     async def end_game_session(self, user_id: int, guild_id: int, game_name: str):
         ended = await self.end_game_sessions_batch([(user_id, guild_id, game_name)])
@@ -105,7 +108,9 @@ class GamesRepository(BaseRepository):
                     minutes = daily_game_stats.minutes + EXCLUDED.minutes
             """, g_uids, g_gids, g_names, g_dates, g_mins)
         for gid in {k[1] for k in by_daily}:
-            self._notify_activity_mutated(gid)
+            self._notify_domain_mutated("activity", gid)
+            self._notify_domain_mutated("games", gid)
+            self._notify_domain_mutated("elites", gid)
 
     async def get_game_stats_report(self, guild_id: int, timeframe: str = "alltime", limit: int | None = None):
         tf = timeframe.lower()
@@ -145,15 +150,19 @@ class GamesRepository(BaseRepository):
         if not records:
             return
         now = to_naive_utc(utc_now())
-        params = [(uid, gid, role_name, now, 1 if bot_assigned else 0) for (uid, gid, role_name, bot_assigned) in records]
+        uids = [r[0] for r in records]
+        gids = [r[1] for r in records]
+        role_names = [r[2] for r in records]
+        nows = [now] * len(records)
+        bot_flags = [1 if r[3] else 0 for r in records]
         async with self.pool.acquire() as conn:
-            await conn.executemany("""
+            await conn.execute("""
                 INSERT INTO game_activity (user_id, guild_id, role_name, last_played, bot_assigned)
-                VALUES ($1, $2, $3, $4, $5)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::timestamp[], $5::integer[])
                 ON CONFLICT(user_id, guild_id, role_name) DO UPDATE SET
                     last_played = EXCLUDED.last_played,
                     bot_assigned = EXCLUDED.bot_assigned
-            """, params)
+            """, uids, gids, role_names, nows, bot_flags)
 
     async def get_inactive_games(self, guild_id: int, days: int) -> list[tuple[int, str]]:
         cutoff = to_naive_utc(utc_now() - datetime.timedelta(days=days))

@@ -1,5 +1,6 @@
 """In-memory Discord guild, member, channel, message, interaction, and bot doubles."""
 
+import asyncio
 import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -542,6 +543,7 @@ class FakeBot:
         self.tree = FakeTree()
         self.cogs: dict[str, commands.Cog] = {}
         self.presence_history: list[discord.Activity] = []
+        self.startup_reconciled: asyncio.Event | None = None
 
         self.activity_tracker = ActivityTracker(self)
         self.tracker = GameTracker(self.db, self)

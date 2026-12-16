@@ -223,6 +223,9 @@ def build_members_section(
     }
 
 
+_EXPORT_GAME_TOP_PLAYERS_LIMIT = 25
+
+
 def build_games_section(
     guild: discord.Guild | _GuildExportSnapshot,
     tracked_games: dict[str, str],
@@ -233,8 +236,11 @@ def build_games_section(
     """Build tracked game rules, popularity metrics, and per-game player breakdowns."""
     players_by_game: dict[str, list[dict[str, Any]]] = {}
     for row in player_rows:
+        game_players = players_by_game.setdefault(row["role_name"], [])
+        if len(game_players) >= _EXPORT_GAME_TOP_PLAYERS_LIMIT:
+            continue
         uid = row["user_id"]
-        players_by_game.setdefault(row["role_name"], []).append({
+        game_players.append({
             "user_id": uid,
             "display_name": _resolve_member_name(guild, uid),
             "minutes": round(float(row["total_minutes"] or 0.0), 1),

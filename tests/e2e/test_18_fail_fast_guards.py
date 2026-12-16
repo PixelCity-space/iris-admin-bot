@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import asyncpg
 import discord
 import pytest
 from discord.ext import commands
@@ -18,11 +19,13 @@ from iris.bot import IrisBot
 from iris.config import Config, Messages, i18n
 from iris.config.logging import configure_log_level
 from iris.config.logging import log as activity_log
+from iris.config.store import read_config_json
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.reaction_roles import ReactionRolesCog
+from iris.services.reaction_roles import ReactionRolesService
 from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.presence import PresenceCog
 from iris.discord.cogs.stats import StatsCog
@@ -41,16 +44,14 @@ from iris.utils import ensure_utc, parse_color, to_naive_utc
 from tests.e2e.fakes import FakeInteraction, FakeMessage
 
 
-def test_config_read_json_fails_fast_on_missing_or_corrupt_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(Config, "CONFIG_DIR", str(tmp_path))
-
+def test_config_read_json_fails_fast_on_missing_or_corrupt_file(tmp_path):
     with pytest.raises(FileNotFoundError):
-        Config._read_json("missing.json")
+        read_config_json(str(tmp_path), "missing.json")
 
     bad_file = tmp_path / "broken.json"
     bad_file.write_text("{invalid json", encoding="utf-8")
     with pytest.raises(json.JSONDecodeError):
-        Config._read_json("broken.json")
+        read_config_json(str(tmp_path), "broken.json")
 
 
 def test_config_validate_requires_database_url(monkeypatch):
@@ -138,7 +139,7 @@ async def test_reaction_roles_forbidden_fetch_does_not_duplicate_panel(e2e_env, 
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     assert len(ch.messages) == 0
     saved = await db.reaction_roles.get_reaction_role_message(guild.id, "rr_perm")
@@ -193,7 +194,7 @@ async def test_silent_config_skips_emit_deduped_warnings(e2e_env, monkeypatch, c
     # 4. Unresolvable reaction role name / emoji name warns.
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="ActivityBot"):
-        ReactionRolesCog._resolve_mappings(guild, [{"role_name": "MissingRole", "emoji_name": "MissingEmoji"}])
+        ReactionRolesService.resolve_mappings(guild, [{"role_name": "MissingRole", "emoji_name": "MissingEmoji"}])
     assert any("MissingRole" in r.message for r in caplog.records)
     assert any("MissingEmoji" in r.message for r in caplog.records)
 
@@ -399,7 +400,7 @@ async def test_reaction_roles_missing_or_duplicate_identifier_never_posts_panel(
 
     cog = ReactionRolesCog(bot)
     with caplog.at_level(logging.ERROR, logger="ActivityBot"):
-        await cog.init_reaction_roles()
+        await cog.service.init_panels()
 
     assert len(ch.messages) == 1
     assert await db.reaction_roles.get_reaction_role_message(guild.id, "rr_menu_0") is None
@@ -657,9 +658,9 @@ async def test_query_cutoffs_rendering_and_notifications_fail_fast(e2e_env):
     with pytest.raises(ValueError):
         await db.analytics.get_peak_activity_raw(guild.id, days=0)
     with pytest.raises(ValueError):
-        await db.activity.get_user_rank(alice.id, guild.id, days=0)
+        await db.stats.get_user_rank(alice.id, guild.id, days=0)
     with pytest.raises(ValueError):
-        await db.activity.get_leaderboard_data(guild.id, limit=0)
+        await db.stats.get_leaderboard_data(guild.id, limit=0)
     with pytest.raises(ValueError):
         await db.games.get_game_stats_report(guild.id, limit=0)
     with pytest.raises(ValueError):
@@ -692,7 +693,7 @@ async def test_presence_scope_voice_reconcile_and_elites_fail_fast(e2e_env, monk
 
     # Null role_id resolves via role_name, and failed elite role replacement does NOT delete existing DB role.
     gamer_role = guild.add_role(6002, "Gamer", position=2)
-    resolved = ReactionRolesCog._resolve_mappings(guild, [{"role_id": None, "role_name": "Gamer"}])
+    resolved = ReactionRolesService.resolve_mappings(guild, [{"role_id": None, "role_name": "Gamer"}])
     assert resolved[0]["role_id"] == gamer_role.id
 
     existing_spot = guild.add_role(6003, "SpotiViber", position=2)
@@ -764,6 +765,108 @@ async def test_presence_waits_for_startup_reconciliation_before_first_status(e2e
 
     assert bot.presence_history
     assert "1" in bot.presence_history[-1].name
+
+
+async def test_non_transient_db_errors_drop_poisoned_batch_and_log_error(e2e_env, monkeypatch, caplog):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+
+    async def fail_data_act(*_args, **_kwargs):
+        raise asyncpg.DataError("invalid bigint value")
+
+    async def fail_data_arch(*_args, **_kwargs):
+        raise asyncpg.IntegrityConstraintViolationError("duplicate or bad constraint")
+
+    monkeypatch.setattr(db.activity, "flush_activity_batch", fail_data_act)
+    monkeypatch.setattr(db.archive, "insert_messages_batch", fail_data_arch)
+
+    bot.activity_tracker.buffer.enabled = True
+    bot.activity_tracker.buffer.enqueue_activity(
+        user_id=alice.id,
+        guild_id=guild.id,
+        channel_id=refs["general"].id,
+        now=datetime.datetime.now(datetime.UTC),
+        joined_at=None,
+        msg_inc=1,
+        points_inc=1.0,
+    )
+    archive_cog = ArchiveCog(bot)
+    archive_cog._pending_messages.append(
+        (95501, guild.id, refs["general"].id, alice.id, alice.name, False, "bad", "", datetime.datetime.now(datetime.UTC))
+    )
+
+    with caplog.at_level(logging.ERROR, logger="ActivityBot"):
+        await bot.activity_tracker.buffer.flush()
+        await archive_cog.flush_pending_messages()
+
+    assert not bot.activity_tracker.buffer.has_pending
+    assert not archive_cog._pending_messages
+    assert any("Dropping non-transient invalid activity batch" in r.message for r in caplog.records)
+    assert any("Dropping non-transient invalid archive batch" in r.message for r in caplog.records)
+
+
+async def test_reaction_roles_migration_warns_when_old_channel_uncached(e2e_env, caplog):
+    bot, guild, db, refs = e2e_env
+    await db.reaction_roles.save_reaction_role_message(guild.id, "panel_x", 999888777, 123456)
+    svc = ReactionRolesService(bot)
+
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        ok, msg = await svc._fetch_or_migrate_existing_message(guild.id, "panel_x", refs["general"], refs["general"].id)
+
+    assert ok is True and msg is None
+    assert any("previous channel 999888777" in r.message for r in caplog.records)
+
+
+async def test_new_fail_fast_guards_config_role_preflight_and_voice_channel(e2e_env, monkeypatch, caplog):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    role = guild.add_role(4499, "TestRole", position=2)
+
+    # 1. Config.validate() fails fast on invalid scoring, default_games, and hex colors.
+    monkeypatch.setattr(Config, "TOKEN", "fake-token")
+    monkeypatch.setattr(Config, "DATABASE_URL", "postgresql://user:pass@localhost:5432/iris")
+    monkeypatch.setattr(Config, "GUILD_ID", guild.id)
+    monkeypatch.setattr(Config, "STAGE_1_ROLE_ID", 1)
+    monkeypatch.setattr(Config, "STAGE_2_ROLE_ID", 2)
+    monkeypatch.setattr(Config, "BASIC_MEMBER_ROLE_ID", 3)
+
+    monkeypatch.setattr(Config, "POINTS_VOICE", -1)
+    assert "points_voice_per_min" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "POINTS_VOICE", 2)
+
+    monkeypatch.setattr(Config, "DEFAULT_GAMES", {"WoW": ""})
+    assert "default_games" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "DEFAULT_GAMES", {"World of Warcraft": "WoW"})
+
+    monkeypatch.setattr(Config, "ELITE_ROLES", {"spotify": {"role_id": 1, "name": "Spoti", "color": "bad-hex"}})
+    assert "elites.spotify.color" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "ELITE_ROLES", {})
+
+    monkeypatch.setattr(Config, "WELCOME", {**Config.WELCOME, "card_main_color": "#12"})
+    assert "welcome.card_main_color" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "WELCOME", {**Config.WELCOME, "card_main_color": "#ffffff"})
+
+    monkeypatch.setattr(
+        Config,
+        "REACTION_ROLES",
+        [{"identifier": "c_panel", "channel_id": refs["general"].id, "mode": "buttons", "color": "nope", "mappings": []}],
+    )
+    assert "invalid 'color'" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "REACTION_ROLES", [])
+
+    # 2. safe_edit_member_roles fails fast (False + warning) when guild.me is uncached.
+    monkeypatch.setattr(guild, "me", None)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ActivityBot"):
+        assert await safe_edit_member_roles(alice, add=(role,), role_label="uncached check") is False
+    assert any("guild.me not cached" in r.message for r in caplog.records)
+
+    # 3. VoiceTracker.reconcile_guild_on_ready fails fast on corrupt DB row with channel_id=0.
+    now = datetime.datetime.now(datetime.UTC)
+    await db.voice.start_voice_session(alice.id, guild.id, 0, now - datetime.timedelta(minutes=5), 2.0, False, None)
+    db_sessions = await db.voice.get_active_voice_sessions()
+    with pytest.raises(ValueError, match="channel_id must be positive"):
+        await bot.voice_tracker.reconcile_guild_on_ready(guild, [alice], db_sessions, now)
 
 
 

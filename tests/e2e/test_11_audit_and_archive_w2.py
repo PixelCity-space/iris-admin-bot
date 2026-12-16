@@ -206,7 +206,7 @@ async def test_scenario_98_bulk_emoji_audit_logs_single_request_and_reaction_ski
             emoji="🔥",
         )
     )
-    social = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["social"]
+    social = (await db.stats.get_user_profile_bundle(alice.id, guild.id))["social"]
     assert social["top_emoji"] == "🔥"
     assert social["top_target"] == bob.id
 
@@ -229,11 +229,11 @@ async def test_scenario_99_get_user_rank_preserves_ties_and_excludes_alts(e2e_en
         )
 
     excluded = [alt_charlie.id]
-    assert await db.activity.get_user_rank(alice.id, guild.id, None, excluded) == 1
-    assert await db.activity.get_user_rank(bob.id, guild.id, None, excluded) == 1
-    assert await db.activity.get_user_rank(charlie.id, guild.id, None, excluded) == 3
-    assert await db.activity.get_user_rank(999999, guild.id, None, excluded) is None
-    assert await db.activity.get_user_rank(charlie.id, guild.id, 7, excluded) == 3
+    assert await db.stats.get_user_rank(alice.id, guild.id, None, excluded) == 1
+    assert await db.stats.get_user_rank(bob.id, guild.id, None, excluded) == 1
+    assert await db.stats.get_user_rank(charlie.id, guild.id, None, excluded) == 3
+    assert await db.stats.get_user_rank(999999, guild.id, None, excluded) is None
+    assert await db.stats.get_user_rank(charlie.id, guild.id, 7, excluded) == 3
 
 
 async def test_scenario_100_stage2_returned_at_cache_skips_repeat_db_reads(e2e_env, monkeypatch):

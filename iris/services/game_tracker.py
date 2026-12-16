@@ -210,6 +210,7 @@ class GameTracker:
 
         await self.db.games.start_game_sessions_batch(sessions_to_start)
 
+        assigned_count = 0
         if role_assignments:
             roles_by_name = {r.name: r for r in guild.roles}
             sem = asyncio.Semaphore(3)
@@ -231,11 +232,17 @@ class GameTracker:
 
             results = await asyncio.gather(*(_assign_guarded(m_obj, mid, g) for m_obj, mid, g in role_assignments))
             activity_records = [r for r in results if r is not None]
+            assigned_count = len(activity_records)
             if activity_records:
                 await asyncio.gather(
                     self.db.games.update_game_activities_batch(activity_records),
                     self.db.history.log_roles_batch([(mid, gid, gname, "ADDED") for mid, gid, gname, _ in activity_records]),
                 )
+        if all_stale or sessions_to_start or assigned_count:
+            log.debug(
+                f"Game startup sync for {guild.name}: ended={len(all_stale)}, "
+                f"started={len(sessions_to_start)}, roles_assigned={assigned_count}."
+            )
 
     async def handle_presence_update(self, before: discord.Member, after: discord.Member) -> None:
         if after.bot or not after.guild:
@@ -285,6 +292,10 @@ class GameTracker:
                 if not existing_players:
                     self.active_players.pop(key, None)
                     await self._stop_session(main_id, after.guild.id, game, is_spotify=False)
+            else:
+                log.debug(
+                    f"Skipped stopping untracked game session '{game}' for member={after.id} (main={main_id}) in guild={after.guild.id}."
+                )
 
     async def cleanup_inactive_roles(self, bot) -> None:
         for guild in bot.guilds:
@@ -332,3 +343,6 @@ class GameTracker:
                 self.db.games.remove_game_activities_batch(removals_to_db),
                 self.db.history.log_roles_batch(role_logs),
             )
+            log.info(f"Inactive game role cleanup complete for {guild.name}: removed {len(removals_to_db)} role(s).")
+        else:
+            log.debug(f"Inactive game role cleanup complete for {guild.name}: {len(inactive)} candidate(s), 0 roles removed.")

@@ -36,13 +36,13 @@ async def test_w5_01_delete_message_before_buffer_flush_persists_cleanly(e2e_env
         msg = FakeMessage(91001, refs["general"], alice, content="quick post")
         refs["general"].messages.append(msg)
         await events_cog.on_message(msg)
-        assert bot.activity_tracker.has_pending_activity
+        assert bot.activity_tracker.buffer.has_pending
 
         await msg.delete()
         await log_cog.on_raw_message_delete(
             SimpleNamespace(guild_id=guild.id, channel_id=refs["general"].id, message_id=msg.id, cached_message=msg)
         )
-        await bot.activity_tracker.flush_pending_activity()
+        await bot.activity_tracker.buffer.flush()
 
         row = await db.activity.get_user_data(alice.id, guild.id)
         assert row is not None and row["message_count"] == 1
@@ -136,13 +136,13 @@ async def test_w5_06_activity_buffer_preserves_multichannel_increments_across_db
             raise RuntimeError("pg down")
 
         monkeypatch.setattr(db.activity, "flush_activity_batch", boom)
-        await bot.activity_tracker.flush_pending_activity()
-        assert bot.activity_tracker.has_pending_activity
+        await bot.activity_tracker.buffer.flush()
+        assert bot.activity_tracker.buffer.has_pending
 
         await cog.on_message(FakeMessage(91032, ch_memes, alice, content="third during outage"))
 
         monkeypatch.setattr(db.activity, "flush_activity_batch", orig_flush)
-        await bot.activity_tracker.flush_pending_activity()
+        await bot.activity_tracker.buffer.flush()
 
         row = await db.activity.get_user_data(alice.id, guild.id)
         assert row is not None and row["message_count"] == 3
@@ -334,7 +334,7 @@ async def test_w5_12_call_with_deafened_peer_records_zero_overlap(e2e_env, monke
     b3, a3 = move_member_voice(alice, None)
     await bot.voice_tracker.handle_voice_state_update(alice, b3, a3)
 
-    bundle = await db.activity.get_user_profile_bundle(alice.id, guild.id)
+    bundle = await db.stats.get_user_profile_bundle(alice.id, guild.id)
     assert bundle is not None and bundle["partners"] == []
 
 

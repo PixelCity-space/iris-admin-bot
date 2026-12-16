@@ -55,6 +55,7 @@ class VoiceTracker:
         is_streaming: bool,
         stream_name: str | None,
         is_qual: bool,
+        touch_activity: bool = False,
     ) -> None:
         self.active_sessions[session_key] = VoiceSession(
             started_at=now,
@@ -64,7 +65,15 @@ class VoiceTracker:
             is_qualified=is_qual,
         )
         await self.db.voice.start_voice_session(
-            main_id, guild_id, channel_id, now, tier, is_streaming, stream_name, is_qualified=is_qual
+            main_id,
+            guild_id,
+            channel_id,
+            now,
+            tier,
+            is_streaming,
+            stream_name,
+            is_qualified=is_qual,
+            touch_activity=touch_activity,
         )
         log.debug(
             f"Voice session started: main={main_id}, guild={guild_id}, channel={channel_id}, tier={tier}, stream={is_streaming}"
@@ -82,6 +91,7 @@ class VoiceTracker:
             return []
         channel = guild.get_channel(channel_id)
         if not channel:
+            log.debug(f"Skipped overlap collection for main={main_id} in {guild.name}: channel {channel_id} not in cache.")
             return []
 
         overlaps: list[tuple[int, float]] = []
@@ -166,6 +176,8 @@ class VoiceTracker:
         pending_coros = []
         sessions_to_start: list[tuple] = []
         handled_keys: set[tuple[int, int]] = set()
+        recovered_count = 0
+        finalized_count = 0
         channel_humans_cache: dict[int, set[int]] = {}
         sem = asyncio.Semaphore(8)
 
@@ -208,6 +220,7 @@ class VoiceTracker:
                         stream_name=stream_name,
                         is_qualified=is_qual,
                     )
+                    recovered_count += 1
                 elif VoiceRules.is_active_voice(linked_accounts):
                     voice_channel = m.voice.channel if m.voice else None
                     active_channel = self._get_active_voice_channel(linked_accounts, voice_channel)
@@ -236,14 +249,20 @@ class VoiceTracker:
                 )
                 if not is_someone_still_in:
                     handled_keys.add(session_key)
+                    finalized_count += 1
                     sess_data = db_sessions.pop(session_key)
                     prev = self.active_sessions.pop(session_key, None)
+                    chan_id = sess_data.get("channel_id")
+                    if not chan_id:
+                        raise ValueError(
+                            f"Corrupt active_voice_sessions row for {session_key}: channel_id must be positive, got {chan_id!r}"
+                        )
                     pending_coros.append(
                         _run_guarded(
                             self.finalize_session(
                                 main_id,
                                 guild,
-                                sess_data.get("channel_id") or 0,
+                                int(chan_id),
                                 now,
                                 sess_data["multiplier"],
                                 bool(sess_data["is_streaming"]),
@@ -259,14 +278,20 @@ class VoiceTracker:
             if gid != guild.id or session_key in handled_keys:
                 continue
             handled_keys.add(session_key)
+            finalized_count += 1
             sess_data = db_sessions.pop(session_key)
             prev = self.active_sessions.pop(session_key, None)
+            chan_id = sess_data.get("channel_id")
+            if not chan_id:
+                raise ValueError(
+                    f"Corrupt active_voice_sessions row for {session_key}: channel_id must be positive, got {chan_id!r}"
+                )
             pending_coros.append(
                 _run_guarded(
                     self.finalize_session(
                         main_id,
                         guild,
-                        sess_data.get("channel_id") or 0,
+                        int(chan_id),
                         now,
                         sess_data["multiplier"],
                         bool(sess_data["is_streaming"]),
@@ -280,6 +305,13 @@ class VoiceTracker:
             pending_coros.append(self.db.voice.start_voice_sessions_batch(sessions_to_start))
         if pending_coros:
             await asyncio.gather(*pending_coros)
+        if recovered_count or sessions_to_start or finalized_count:
+            log.info(
+                f"Voice startup reconcile for {guild.name}: "
+                f"recovered={recovered_count}, started={len(sessions_to_start)}, finalized={finalized_count}."
+            )
+        else:
+            log.debug(f"Voice startup reconcile for {guild.name}: no active or orphaned sessions.")
 
     async def _sync_channel_members(
         self,
@@ -287,11 +319,22 @@ class VoiceTracker:
         channel: discord.abc.GuildChannel,
         exclude_member_id: int,
         channel_humans_cache: dict[int, set[int]] | None = None,
+        *,
+        is_join: bool | None = None,
+        actor_main_id: int | None = None,
     ) -> None:
         if channel_humans_cache is None:
             channel_humans_cache = {}
-        if channel.id not in channel_humans_cache:
-            channel_humans_cache[channel.id] = VoiceRules.get_channel_human_main_ids(channel)
+        human_main_ids = channel_humans_cache.get(channel.id)
+        if human_main_ids is None:
+            human_main_ids = VoiceRules.get_channel_human_main_ids(channel)
+            channel_humans_cache[channel.id] = human_main_ids
+
+        # Peer tiers/qualification only change when a channel crosses the 1 <-> 2 human peer boundary.
+        if is_join is True and len(human_main_ids) >= 3:
+            return
+        if is_join is False and len(human_main_ids) >= 2:
+            return
 
         transitions = []
         seen_mains: set[int] = set()
@@ -299,7 +342,7 @@ class VoiceTracker:
             if other.id == exclude_member_id or other.bot:
                 continue
             m_main_id = Config.get_main_id(other.id)
-            if m_main_id in seen_mains:
+            if m_main_id == actor_main_id or m_main_id in seen_mains:
                 continue
             seen_mains.add(m_main_id)
 
@@ -348,6 +391,10 @@ class VoiceTracker:
                     is_streaming=bool(m_new_stream),
                     stream_name=m_new_sname,
                     is_qualified=m_new_qual,
+                )
+                log.debug(
+                    f"Peer voice state synced: main={m_main_id}, guild={guild.id}, channel={channel.id}, "
+                    f"tier={prev_sess.multiplier}->{m_new_tier}, qualified={prev_sess.is_qualified}->{m_new_qual}"
                 )
             return (m_main_id, guild.id, channel.id, m_now, m_new_tier, m_new_stream, m_new_sname, m_new_qual)
 
@@ -420,8 +467,8 @@ class VoiceTracker:
                 is_streaming,
                 stream_name,
                 new_qual,
+                touch_activity=True,
             )
-            await self.db.activity.update_activity(main_id, guild.id)
             await self.inactivity.update_stage_roles(member, main_id)
         elif after.channel is not None:
             log.debug(
@@ -429,13 +476,24 @@ class VoiceTracker:
                 f"(channel={after.channel.id}, deaf={after.self_deaf or after.deaf})."
             )
 
-        affected_channels = []
-        if before.channel:
-            affected_channels.append(before.channel)
-        if after.channel and after.channel != before.channel:
-            affected_channels.append(after.channel)
+        if not channel_changed:
+            return
 
-        for channel in affected_channels:
+        if before.channel:
             await self._sync_channel_members(
-                guild, channel, member.id, channel_humans_cache=channel_humans_cache
+                guild,
+                before.channel,
+                member.id,
+                channel_humans_cache=channel_humans_cache,
+                is_join=False,
+                actor_main_id=main_id,
+            )
+        if after.channel:
+            await self._sync_channel_members(
+                guild,
+                after.channel,
+                member.id,
+                channel_humans_cache=channel_humans_cache,
+                is_join=True,
+                actor_main_id=main_id,
             )

@@ -3,6 +3,7 @@
 import discord
 
 from iris.config import Config, log
+from iris.config.store import persist_bot_role_ids, persist_elite_role_ids
 from iris.discord.role_sync import delete_retired_role, ensure_guild_role, get_protected_role_ids
 from iris.utils import parse_color
 
@@ -24,10 +25,16 @@ async def sync_managed_system_roles(guild: discord.Guild) -> None:
 
     for key, attr_name in _MANAGED_ROLE_SYNC_SPECS:
         spec = role_sync.get(key)
-        if not isinstance(spec, dict) or spec.get("enabled", True) is False:
+        if spec is None:
+            continue
+        if not isinstance(spec, dict):
+            log.warning(f"Skipping invalid role_sync.{key} config in {guild.name}: expected object.")
+            continue
+        if spec.get("enabled", True) is False:
             continue
         name = spec.get("name")
         if not name:
+            log.warning(f"Skipping role_sync.{key} in {guild.name}: enabled entry is missing 'name'.")
             continue
 
         has_color = "color" in spec and spec["color"] is not None
@@ -52,7 +59,7 @@ async def sync_managed_system_roles(guild: discord.Guild) -> None:
             updates[key] = role.id
 
     if updates:
-        if Config.update_bot_role_ids(updates):
+        if persist_bot_role_ids(Config, updates):
             log.info("Updated config/bot.json with synced system role IDs.")
         else:
             log.error("Failed to persist system role IDs to config/bot.json.")
@@ -150,7 +157,7 @@ async def sync_elite_roles(guild: discord.Guild, elites_repo) -> dict[str, int]:
         await elites_repo.delete_elite_role_states_batch(guild.id, db_deletes)
 
     if config_updates:
-        if Config.update_elite_role_ids(config_updates):
+        if persist_elite_role_ids(Config, config_updates):
             log.info("Updated config/elites.json with synced elite role IDs.")
         else:
             log.error("Failed to persist elite role IDs to config/elites.json.")

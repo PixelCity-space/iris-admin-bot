@@ -146,6 +146,7 @@ class LoggingCog(commands.Cog):
 
     def _build_audit_embed_from_user(self, user, title: str, color: int):
         if user and not self.should_log_user(user):
+            log.debug(f"Skipped audit log embed: actor {user.id} excluded by log policy.")
             return None
 
         embed = discord.Embed(description=title, color=color, timestamp=utc_now())
@@ -157,6 +158,9 @@ class LoggingCog(commands.Cog):
     async def _build_audit_embed(self, guild: discord.Guild, action_type, target_id, title: str, color: int):
         user = await self.get_audit_log_user(guild, action_type, target_id)
         return self._build_audit_embed_from_user(user, title, color)
+
+    def _get_archive_cog(self):
+        return self.bot.get_cog("ArchiveCog")
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
@@ -183,7 +187,13 @@ class LoggingCog(commands.Cog):
         else:
             archive_msg = None
             if Config.LOGGING.get("archive", {}).get("enabled", False):
-                archive_msg = await self.db.archive.get_message(payload.message_id)
+                archive_cog = self._get_archive_cog()
+                resolve_pending = getattr(archive_cog, "resolve_pending_message", None)
+                if callable(resolve_pending):
+                    typed_pending = cast(Callable[[int], Awaitable[dict | None]], resolve_pending)
+                    archive_msg = await typed_pending(payload.message_id)
+                if archive_msg is None:
+                    archive_msg = await self.db.archive.get_message(payload.message_id)
             if not archive_msg:
                 log.debug(f"Skipped delete log for uncached msg {payload.message_id}: not found in archive.")
                 return
@@ -236,12 +246,7 @@ class LoggingCog(commands.Cog):
 
             archive_msg = None
             if Config.LOGGING.get("archive", {}).get("enabled", False):
-                get_cog = getattr(self.bot, "get_cog", None)
-                archive_cog = (
-                    get_cog("ArchiveCog")
-                    if callable(get_cog)
-                    else getattr(self.bot, "cogs", {}).get("ArchiveCog")
-                )
+                archive_cog = self._get_archive_cog()
                 resolve_fn = getattr(archive_cog, "resolve_edit_before_snapshot", None)
                 if callable(resolve_fn):
                     typed_resolve = cast(
@@ -277,6 +282,7 @@ class LoggingCog(commands.Cog):
     @commands.Cog.listener()
     async def on_member_join(self, member):
         if not self.should_log_user(member, is_guild=True):
+            log.debug(f"Skipped member_join log for {member.id}: excluded by log policy.")
             return
         channel = self.get_log_channel("member_join")
         if not channel:
@@ -290,6 +296,7 @@ class LoggingCog(commands.Cog):
     @commands.Cog.listener()
     async def on_member_remove(self, member):
         if not self.should_log_user(member, is_guild=True):
+            log.debug(f"Skipped member_leave log for {member.id}: excluded by log policy.")
             return
         channel = self.get_log_channel("member_leave")
         if not channel:
@@ -302,6 +309,7 @@ class LoggingCog(commands.Cog):
     @commands.Cog.listener()
     async def on_member_ban(self, guild, user):
         if not self.should_log_user(user, is_guild=True):
+            log.debug(f"Skipped member_ban log for {user.id}: excluded by log policy.")
             return
         channel = self.get_log_channel("member_ban")
         if not channel:
@@ -316,6 +324,7 @@ class LoggingCog(commands.Cog):
     @commands.Cog.listener()
     async def on_member_unban(self, guild, user):
         if not self.should_log_user(user, is_guild=True):
+            log.debug(f"Skipped member_unban log for {user.id}: excluded by log policy.")
             return
         channel = self.get_log_channel("member_unban")
         if not channel:
@@ -330,6 +339,7 @@ class LoggingCog(commands.Cog):
     @commands.Cog.listener()
     async def on_member_update(self, before, after):
         if not self.should_log_user(after, is_guild=True):
+            log.debug(f"Skipped member_update log for {after.id}: excluded by log policy.")
             return
         channel = self.get_log_channel("member_update")
         if not channel:
@@ -527,6 +537,7 @@ class LoggingCog(commands.Cog):
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):
         if not self.should_log_user(member, is_guild=True):
+            log.debug(f"Skipped voice audit log for {member.id}: excluded by log policy.")
             return
 
         if before.channel is None and after.channel is not None:

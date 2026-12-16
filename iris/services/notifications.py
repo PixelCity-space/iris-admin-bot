@@ -5,7 +5,7 @@ import aiohttp
 import discord
 
 from iris.config import Config, log
-from iris.rendering.cards import get_welcome_card
+from iris.services.card_assets import get_welcome_card
 from iris.utils import is_hex_color, parse_color, utc_now
 
 
@@ -195,6 +195,10 @@ class NotificationService:
                         name=cls._fmt(f_name, member, boost_count, boost_tier, member_count),
                         value=cls._fmt(f_val, member, boost_count, boost_tier, member_count),
                         inline=field.get("inline", False),
+                    )
+                else:
+                    log.warning(
+                        f"Skipped notification embed field with empty name/value in {member.guild.name} ({member.guild.id})."
                     )
 
             images = config.get("images", [])

@@ -20,9 +20,8 @@ from iris.rendering.cards import (
     _PREPARED_BG_CACHE,
     _fit_text,
     _load_font,
-    _normalize_avatar_url,
-    get_welcome_card,
 )
+from iris.services.card_assets import _normalize_avatar_url, get_welcome_card
 from iris.rendering.charts import draw_user_activity_chart
 from iris.services.activity import ActivityTracker
 from iris.services.exporter import build_server_section
@@ -171,9 +170,7 @@ async def test_db_telemetry_logs_slow_queries_and_acquire_as_warning(e2e_env, mo
 
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="ActivityBot"):
-        await db.games.start_game_sessions_batch(
-            [(alice.id, guild.id, "Stellaris", datetime.datetime.now(datetime.UTC))]
-        )
+        await db.history.log_roles_batch([(alice.id, guild.id, "Stellaris", "ADDED")])
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert any("[SLOW DB ACQUIRE]" in r.message and "250.0ms" in r.message for r in warnings)
@@ -275,7 +272,7 @@ async def test_activity_tracker_coalesces_messages_and_reactions_when_buffering(
         # Buffered in memory before flush.
         assert await db.activity.get_user_data(alice.id, guild.id) is None
 
-        await bot.activity_tracker.flush_pending_activity()
+        await bot.activity_tracker.buffer.flush()
         alice_row = await db.activity.get_user_data(alice.id, guild.id)
         bob_row = await db.activity.get_user_data(bob.id, guild.id)
         assert alice_row is not None and alice_row["message_count"] == 3
@@ -290,13 +287,14 @@ async def test_stats_engine_leaderboard_cache_invalidates_on_activity_mutation(e
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=10.0)
 
     calls = {"lb": 0}
-    orig_lb = db.activity.get_leaderboard_data
+    orig_lb = db.stats.get_leaderboard_data
 
     async def spy_lb(*args, **kwargs):
-        calls["lb"] += 1
+        lb_calls_count = calls["lb"] = calls["lb"] + 1
+        _ = lb_calls_count
         return await orig_lb(*args, **kwargs)
 
-    monkeypatch.setattr(db.activity, "get_leaderboard_data", spy_lb)
+    monkeypatch.setattr(db.stats, "get_leaderboard_data", spy_lb)
 
     top1, _ = await bot.engine.get_leaderboard(guild, timeframe="alltime")
     top2, _ = await bot.engine.get_leaderboard(guild, timeframe="alltime")
@@ -316,13 +314,13 @@ async def test_stats_engine_profile_bundle_reuses_rank_cache(e2e_env, monkeypatc
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=20.0)
 
     include_flags: list[bool] = []
-    orig_bundle = db.activity.get_user_profile_bundle
+    orig_bundle = db.stats.get_user_profile_bundle
 
     async def spy_bundle(*args, **kwargs):
         include_flags.append(kwargs.get("include_rank", True))
         return await orig_bundle(*args, **kwargs)
 
-    monkeypatch.setattr(db.activity, "get_user_profile_bundle", spy_bundle)
+    monkeypatch.setattr(db.stats, "get_user_profile_bundle", spy_bundle)
 
     b1 = await bot.engine.get_full_profile_bundle(guild, alice)
     b2 = await bot.engine.get_full_profile_bundle(guild, alice)
@@ -366,13 +364,13 @@ async def test_reaction_interaction_logs_batch_and_leaderboard_folds_pending_in_
 
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=10.0)
     lb_calls = {"count": 0}
-    orig_lb = db.activity.get_leaderboard_data
+    orig_lb = db.stats.get_leaderboard_data
 
     async def spy_lb(*args, **kwargs):
         lb_calls["count"] += 1
         return await orig_lb(*args, **kwargs)
 
-    monkeypatch.setattr(db.activity, "get_leaderboard_data", spy_lb)
+    monkeypatch.setattr(db.stats, "get_leaderboard_data", spy_lb)
 
     cog = EventsCog(bot)
     await cog.cog_load()
@@ -422,7 +420,7 @@ async def test_reaction_interaction_logs_batch_and_leaderboard_folds_pending_in_
         assert bob_entry.points >= Config.POINTS_REACTION
 
         # Flush persists buffered reaction_history row in the shared batch.
-        await bot.activity_tracker.flush_pending_activity()
+        await bot.activity_tracker.buffer.flush()
         async with db.pool.acquire() as conn:
             rx_count = await conn.fetchval("SELECT COUNT(*) FROM reaction_history WHERE guild_id = $1", guild.id)
         assert rx_count == 1
@@ -513,7 +511,7 @@ async def test_games_end_batch_me_selective_flush_and_inactivity_skips_departed(
 
     # 2. /me (get_full_profile_bundle) skips buffer flush when caller has no buffered events.
     await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=10.0)
-    bot.activity_tracker.buffering_enabled = True
+    bot.activity_tracker.buffer.enabled = True
     bot.activity_tracker.buffer.enqueue_activity(
         user_id=bob.id,
         guild_id=guild.id,
@@ -524,13 +522,13 @@ async def test_games_end_batch_me_selective_flush_and_inactivity_skips_departed(
         points_inc=2.0,
     )
     flush_calls = {"count": 0}
-    orig_flush = bot.activity_tracker.flush_pending_activity
+    orig_flush = bot.activity_tracker.buffer.flush
 
     async def spy_flush():
         flush_calls["count"] += 1
         return await orig_flush()
 
-    monkeypatch.setattr(bot.activity_tracker, "flush_pending_activity", spy_flush)
+    monkeypatch.setattr(bot.activity_tracker.buffer, "flush", spy_flush)
     await bot.engine.get_full_profile_bundle(guild, alice)
     assert flush_calls["count"] == 0
     await bot.engine.get_full_profile_bundle(guild, bob)
@@ -545,5 +543,103 @@ async def test_games_end_batch_me_selective_flush_and_inactivity_skips_departed(
         guild.id, Config.STAGE_1_DAYS, user_ids=[alice.id, bob.id]
     )
     assert 888888 not in inactive
+
+
+async def test_domain_epochs_chart_quantization_voice_skip_and_archive_in_buffer_edit(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    bob = guild.add_member(222, "bob")
+    charlie = guild.add_member(333, "charlie")
+
+    # 1. Plain message activity does NOT bust AnalyticsService voice chart or ElitesService caches.
+    now = datetime.datetime.now(datetime.UTC)
+    await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=10), 2.0, False, None)
+    await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, 2.0, False, None, True)
+    await db.games.add_game_minutes(alice.id, guild.id, "WoW", 30.0)
+
+    voice_calls = {"count": 0}
+    orig_voice = db.analytics.get_voice_usage_raw
+
+    async def spy_voice(*args, **kwargs):
+        voice_calls["count"] += 1
+        return await orig_voice(*args, **kwargs)
+
+    elite_calls = {"count": 0}
+    orig_elite = db.elites.get_weekly_elite_stats
+
+    async def spy_elite(*args, **kwargs):
+        elite_calls["count"] += 1
+        return await orig_elite(*args, **kwargs)
+
+    monkeypatch.setattr(db.analytics, "get_voice_usage_raw", spy_voice)
+    monkeypatch.setattr(db.elites, "get_weekly_elite_stats", spy_elite)
+
+    analytics_cog = AnalyticsCog(bot)
+    elites_cog = ElitesCog(bot)
+    await analytics_cog.service.get_analysis_chart(guild, "voice", "30")
+    await elites_cog.service.get_weekly_standings_data(guild, alice.id, now=now)
+
+    await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=5.0, has_media=False)
+    await analytics_cog.service.get_analysis_chart(guild, "voice", "30")
+    await elites_cog.service.get_weekly_standings_data(guild, alice.id, now=now)
+    assert voice_calls["count"] == 1
+    assert elite_calls["count"] == 1
+
+    # 2. Sub-integer live voice fluctuations reuse quantized chart cache.
+    today = datetime.date(2026, 12, 13)
+    c1 = draw_user_activity_chart([(today, 10.1, 5.1)], "Quantized")
+    c2 = draw_user_activity_chart([(today, 10.4, 5.4)], "Quantized")
+    assert c1 is not None and c2 is not None and c1.getvalue() == c2.getvalue()
+
+    # 3. VoiceTracker skips _sync_channel_members peer scans on mute toggle and >=3-human join.
+    for m in (alice, bob):
+        b, a = move_member_voice(m, refs["voice1"])
+        await bot.voice_tracker.handle_voice_state_update(m, b, a)
+
+    sync_calls = {"count": 0}
+    orig_sync = bot.voice_tracker._sync_channel_members
+
+    async def spy_sync(*args, **kwargs):
+        sync_calls["count"] += 1
+        return await orig_sync(*args, **kwargs)
+
+    monkeypatch.setattr(bot.voice_tracker, "_sync_channel_members", spy_sync)
+    b_mute, a_mute = move_member_voice(alice, refs["voice1"], self_mute=True)
+    await bot.voice_tracker.handle_voice_state_update(alice, b_mute, a_mute)
+    assert sync_calls["count"] == 0
+
+    b3, a3 = move_member_voice(charlie, refs["voice1"])
+    await bot.voice_tracker.handle_voice_state_update(charlie, b3, a3)
+    # Called once for after.channel, and returned early without evaluating peers.
+    assert sync_calls["count"] == 1
+
+    # 4. ArchiveCog updates buffered messages in memory without triggering DB flush.
+    archive_cog = ArchiveCog(bot)
+    await archive_cog.cog_load()
+    try:
+        flush_calls = {"count": 0}
+        orig_arch_flush = archive_cog.flush_pending_messages
+
+        async def spy_arch_flush():
+            flush_calls["count"] += 1
+            return await orig_arch_flush()
+
+        monkeypatch.setattr(archive_cog, "flush_pending_messages", spy_arch_flush)
+        await archive_cog.on_message(FakeMessage(88001, refs["general"], alice, content="before edit"))
+        await archive_cog.on_raw_message_edit(
+            SimpleNamespace(
+                guild_id=guild.id,
+                channel_id=refs["general"].id,
+                message_id=88001,
+                cached_message=None,
+                data={"content": "after edit", "author": {"id": str(alice.id), "bot": False}},
+            )
+        )
+        assert flush_calls["count"] == 0
+        pending = await archive_cog.resolve_pending_message(88001)
+        assert pending is not None and pending["content"] == "after edit"
+    finally:
+        archive_cog._pending_messages.clear()
+        await archive_cog.cog_unload()
 
 

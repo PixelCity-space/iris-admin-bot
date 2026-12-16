@@ -167,7 +167,7 @@ async def test_scenario_18_reaction_to_uncached_message_awards_and_logs_social(e
     alice_data = await db.activity.get_user_data(alice.id, guild.id)
     assert alice_data["reaction_count"] == 1
     assert alice_data["points_total"] == Config.POINTS_REACTION
-    social = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["social"]
+    social = (await db.stats.get_user_profile_bundle(alice.id, guild.id))["social"]
     assert social["top_emoji"] == "🔥"
     assert social["top_target"] == charlie.id
 
@@ -193,7 +193,7 @@ async def test_scenario_19_alt_reacting_to_main_excludes_self_social_target(e2e_
         )
     )
 
-    social = (await db.activity.get_user_profile_bundle(main_bob.id, guild.id))["social"]
+    social = (await db.stats.get_user_profile_bundle(main_bob.id, guild.id))["social"]
     assert social["top_target"] is None
     main_data = await db.activity.get_user_data(main_bob.id, guild.id)
     assert main_data["reaction_count"] == 1

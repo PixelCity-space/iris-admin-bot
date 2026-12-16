@@ -27,9 +27,11 @@ class AdminCog(commands.Cog):
     async def sync_prefix(self, ctx: commands.Context, spec: str | None = None):
         guild = ctx.guild
         if guild is None:
+            log.debug(f"Ignored prefix sync outside guild context by {ctx.author.id}.")
             return
-        await ctx.send(await self._sync_tree(guild, spec))
+        msg = await self._sync_tree(guild, spec)
         log.info(f"Command tree synced via prefix by {ctx.author} ({ctx.author.id}) [mode={spec or 'guild'}] in {guild.name}")
+        await ctx.send(msg)
 
     @commands.command(name=f"clear_commands{Config.SUFFIX}", help=Messages.CMD_CLEAR_HELP)
     @commands.guild_only()
@@ -37,6 +39,7 @@ class AdminCog(commands.Cog):
     async def clear_commands_prefix(self, ctx: commands.Context):
         guild = ctx.guild
         if guild is None:
+            log.debug(f"Ignored prefix clear_commands outside guild context by {ctx.author.id}.")
             return
 
         self.bot.tree.clear_commands(guild=None)
@@ -45,8 +48,8 @@ class AdminCog(commands.Cog):
         self.bot.tree.clear_commands(guild=guild)
         await self.bot.tree.sync(guild=guild)
 
-        await ctx.send(Messages.CMD_CLEAR_DONE.format(cmd=f"{Config.PREFIX}sync{Config.SUFFIX}"))
         log.warning(f"All global and guild slash commands cleared via prefix by {ctx.author} ({ctx.author.id}) in {guild.name}")
+        await ctx.send(Messages.CMD_CLEAR_DONE.format(cmd=f"{Config.PREFIX}sync{Config.SUFFIX}"))
 
     @app_commands.command(name="sync", description=Messages.CMD_SYNC_DESC)
     @app_commands.guild_only()
@@ -66,8 +69,9 @@ class AdminCog(commands.Cog):
             await interaction.response.send_message(Messages.ERR_NO_PERMISSION, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        await interaction.followup.send(await self._sync_tree(guild, mode))
+        msg = await self._sync_tree(guild, mode)
         log.info(f"Command tree synced via /sync by {interaction.user} ({interaction.user.id}) [mode={mode}] in {guild.name}")
+        await interaction.followup.send(msg)
 
 
 async def setup(bot):

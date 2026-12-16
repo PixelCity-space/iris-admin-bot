@@ -1,12 +1,12 @@
 """Centralized configuration loader for environment variables and domain JSON configs."""
 
-import json
 import os
 from typing import Any
 
 from dotenv import load_dotenv
 
 from iris.config.logging import configure_log_level, log
+from iris.config.store import read_config_json, require_type
 from iris.config.validation import validate_config
 from iris.utils.formatting import parse_color
 
@@ -100,58 +100,18 @@ class Config:
     EMOJIS: dict[str, Any]
 
     @classmethod
-    def _config_path(cls, filename: str) -> str:
-        return os.path.join(cls.CONFIG_DIR, filename)
-
-    @classmethod
-    def _read_json(cls, filename: str):
-        path = cls._config_path(filename)
-        try:
-            with open(path, encoding="utf-8") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            stem = filename[:-5] if filename.endswith(".json") else filename
-            example_path = cls._config_path(f"{stem}.example.json")
-            if os.path.exists(example_path):
-                log.error(
-                    f"Missing required config {path}. "
-                    f"Copy {example_path} to {path} or run 'python main.py --init'."
-                )
-            else:
-                log.error(f"Missing required config {path}.")
-            raise
-        except Exception as e:
-            log.error(f"Error loading required config {path}: {e}", exc_info=True)
-            raise
-
-    @staticmethod
-    def _require_type(value, expected_type: type, context: str):
-        if not isinstance(value, expected_type):
-            raise TypeError(
-                f"Expected {expected_type.__name__} for {context}, got {type(value).__name__}"
-            )
-        return value
-
-    @classmethod
-    def _write_json(cls, filename: str, data) -> None:
-        path = cls._config_path(filename)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4, ensure_ascii=False)
-            f.write("\n")
-
-    @classmethod
     def _load_all(cls) -> None:
-        bot_cfg = cls._require_type(cls._read_json("bot.json"), dict, "config/bot.json")
-        activity_data = cls._require_type(cls._read_json("activity.json"), dict, "config/activity.json")
-        elites_data = cls._require_type(cls._read_json("elites.json"), dict, "config/elites.json")
-        notif_data = cls._require_type(cls._read_json("notifications.json"), dict, "config/notifications.json")
-        reaction_roles_data = cls._require_type(
-            cls._read_json("reaction_roles.json"), list, "config/reaction_roles.json"
+        bot_cfg = require_type(read_config_json(cls.CONFIG_DIR, "bot.json"), dict, "config/bot.json")
+        activity_data = require_type(read_config_json(cls.CONFIG_DIR, "activity.json"), dict, "config/activity.json")
+        elites_data = require_type(read_config_json(cls.CONFIG_DIR, "elites.json"), dict, "config/elites.json")
+        notif_data = require_type(read_config_json(cls.CONFIG_DIR, "notifications.json"), dict, "config/notifications.json")
+        reaction_roles_data = require_type(
+            read_config_json(cls.CONFIG_DIR, "reaction_roles.json"), list, "config/reaction_roles.json"
         )
-        logging_data = cls._require_type(cls._read_json("logging.json"), dict, "config/logging.json")
-        emojis_data = cls._require_type(cls._read_json("emojis.json"), dict, "config/emojis.json")
+        logging_data = require_type(read_config_json(cls.CONFIG_DIR, "logging.json"), dict, "config/logging.json")
+        emojis_data = require_type(read_config_json(cls.CONFIG_DIR, "emojis.json"), dict, "config/emojis.json")
 
-        roles = cls._require_type(bot_cfg.get("roles", {}), dict, "config/bot.json:roles")
+        roles = require_type(bot_cfg.get("roles", {}), dict, "config/bot.json:roles")
         cls.STAGE_1_ROLE_ID = roles.get("stage_1_id", 0)
         cls.STAGE_2_ROLE_ID = roles.get("stage_2_id", 0)
         cls.BASIC_MEMBER_ROLE_ID = roles.get("basic_member_role_id", 0)
@@ -159,26 +119,26 @@ class Config:
         cls.ELITE_EXCLUDE_ROLE_ID = roles.get("elite_exclude_role_id", 0)
         raw_role_sync = roles.get("role_sync")
         cls.ROLE_SYNC = (
-            cls._require_type(raw_role_sync, dict, "config/bot.json:roles.role_sync")
+            require_type(raw_role_sync, dict, "config/bot.json:roles.role_sync")
             if raw_role_sync is not None
             else {}
         )
 
-        channels = cls._require_type(bot_cfg.get("channels", {}), dict, "config/bot.json:channels")
+        channels = require_type(bot_cfg.get("channels", {}), dict, "config/bot.json:channels")
         cls.GUILD_ID = channels.get("guild_id", 0)
         cls.AFK_CHANNEL_ID = channels.get("afk_id", 0)
         cls.EXCLUDED_CHANNELS = frozenset(channels.get("excluded", []))
 
-        ui = cls._require_type(bot_cfg.get("ui", {}), dict, "config/bot.json:ui")
+        ui = require_type(bot_cfg.get("ui", {}), dict, "config/bot.json:ui")
         cls.PREFIX = ui.get("prefix", "!")
         cls.SUFFIX = ui.get("suffix", "")
         cls.LEADERBOARD_LIMIT = ui.get("leaderboard_limit", 10)
         cls.REPORT_LOG_LIMIT = ui.get("report_log_limit", 300)
-        cls.DEFAULT_GAMES = cls._require_type(ui.get("default_games", {}), dict, "config/bot.json:ui.default_games")
+        cls.DEFAULT_GAMES = require_type(ui.get("default_games", {}), dict, "config/bot.json:ui.default_games")
         cls.LANGUAGE = ui.get("language", "hu")
         cls.GAME_ROLE_PREFIX = ui.get("game_role_prefix", "Player: ")
         cls.PRESENCE_ROTATION_MINUTES = ui.get("presence_rotation_minutes", 5)
-        cls.PRESENCE_ROTATION = cls._require_type(
+        cls.PRESENCE_ROTATION = require_type(
             ui.get("presence_rotation", ["stats", "sassy"]), list, "config/bot.json:ui.presence_rotation"
         )
         cls.COLOR_PRIMARY = parse_color(ui.get("color_primary"), 0x3498DB, strict=True)
@@ -188,16 +148,16 @@ class Config:
         cls.COLOR_ACCENT = parse_color(ui.get("color_accent"), 0xEB459E, strict=True)
         cls.DEFAULT_STREAM_NAME = ui.get("default_stream_name", "Screen")
 
-        media = cls._require_type(bot_cfg.get("media", {}), dict, "config/bot.json:media")
-        cls.MEDIA_PATTERNS = cls._require_type(
+        media = require_type(bot_cfg.get("media", {}), dict, "config/bot.json:media")
+        cls.MEDIA_PATTERNS = require_type(
             media.get("patterns", list(_DEFAULT_MEDIA_PATTERNS)), list, "config/bot.json:media.patterns"
         )
 
-        user_mapping = cls._require_type(bot_cfg.get("user_mapping", {}), dict, "config/bot.json:user_mapping")
+        user_mapping = require_type(bot_cfg.get("user_mapping", {}), dict, "config/bot.json:user_mapping")
         cls.USER_MAPPING = {int(k): int(v) for k, v in user_mapping.items()}
         cls._rebuild_main_to_alts()
 
-        thresholds = cls._require_type(activity_data.get("thresholds", {}), dict, "config/activity.json:thresholds")
+        thresholds = require_type(activity_data.get("thresholds", {}), dict, "config/activity.json:thresholds")
         cls.STAGE_1_DAYS = thresholds.get("stage_1_days", 14)
         cls.STAGE_2_GRACE_DAYS = thresholds.get("stage_2_grace_days", 7)
         cls.INACTIVE_GAME_DAYS = thresholds.get("inactive_game_days", 30)
@@ -207,7 +167,7 @@ class Config:
         cls.VARIETY_MIN_MINUTES = thresholds.get("variety_min_minutes", 30)
         cls.BASIC_MEMBER_THRESHOLD_MINS = thresholds.get("basic_member_time_threshold_minutes", 15)
 
-        scoring = cls._require_type(activity_data.get("scoring", {}), dict, "config/activity.json:scoring")
+        scoring = require_type(activity_data.get("scoring", {}), dict, "config/activity.json:scoring")
         cls.POINTS_MESSAGE_BASE = scoring.get("points_message_base", 1)
         cls.POINTS_MESSAGE_SCALE = scoring.get("points_message_scale", 50)
         cls.POINTS_MESSAGE_MAX = scoring.get("points_message_max", 5)
@@ -221,20 +181,20 @@ class Config:
 
         cls.ELITE_ROLES = elites_data
 
-        notif_defaults = cls._require_type(
+        notif_defaults = require_type(
             notif_data.get("notification_defaults", {}), dict, "config/notifications.json:notification_defaults"
         )
         cls.WELCOME = {
             **notif_defaults,
-            **cls._require_type(notif_data.get("welcome", {}), dict, "config/notifications.json:welcome"),
+            **require_type(notif_data.get("welcome", {}), dict, "config/notifications.json:welcome"),
         }
         cls.LEAVE = {
             **notif_defaults,
-            **cls._require_type(notif_data.get("leave", {}), dict, "config/notifications.json:leave"),
+            **require_type(notif_data.get("leave", {}), dict, "config/notifications.json:leave"),
         }
         cls.BOOST = {
             **notif_defaults,
-            **cls._require_type(notif_data.get("boost", {}), dict, "config/notifications.json:boost"),
+            **require_type(notif_data.get("boost", {}), dict, "config/notifications.json:boost"),
         }
 
         cls.REACTION_ROLES = reaction_roles_data
@@ -300,25 +260,6 @@ class Config:
         return cls.USER_MAPPING.get(user_id, user_id)
 
     @classmethod
-    def is_channel_excluded(cls, channel_or_id: Any, guild: Any = None) -> bool:
-        """Return True if a channel, its parent channel (for threads), or its ID is excluded."""
-        if channel_or_id is None:
-            return False
-        if isinstance(channel_or_id, int):
-            if channel_or_id in cls.EXCLUDED_CHANNELS:
-                return True
-            if guild is not None:
-                getter = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
-                resolved = getter(channel_or_id) if getter else None
-                if resolved is not None:
-                    return getattr(resolved, "parent_id", None) in cls.EXCLUDED_CHANNELS
-            return False
-
-        if getattr(channel_or_id, "id", None) in cls.EXCLUDED_CHANNELS:
-            return True
-        return getattr(channel_or_id, "parent_id", None) in cls.EXCLUDED_CHANNELS
-
-    @classmethod
     def get_linked_user_ids(cls, user_id: int) -> tuple[int, ...]:
         """Return (main_id, *alt_ids) in O(1) using the pre-indexed reverse map."""
         if not cls.USER_MAPPING:
@@ -328,54 +269,6 @@ class Config:
         main_id = cls.get_main_id(user_id)
         alts = cls.MAIN_TO_ALTS.get(main_id, ())
         return (main_id, *alts)
-
-    @classmethod
-    def update_elite_role_ids(cls, updates: dict[str, int]) -> bool:
-        """Persist newly created elite role IDs into elites.json and refresh memory."""
-        if not updates:
-            return True
-        try:
-            elites = cls._require_type(cls._read_json("elites.json"), dict, "config/elites.json")
-            for key, role_id in updates.items():
-                if key in elites and isinstance(elites[key], dict):
-                    elites[key]["role_id"] = role_id
-                else:
-                    log.warning(f"Skipping elite role_id update for unknown/invalid key '{key}' in elites.json.")
-            cls._write_json("elites.json", elites)
-            cls.ELITE_ROLES = elites
-            return True
-        except Exception as e:
-            log.error(f"Error updating elite role IDs in elites.json: {e}", exc_info=True)
-            return False
-
-    @classmethod
-    def update_bot_role_ids(cls, updates: dict[str, int]) -> bool:
-        """Persist newly created system role IDs into bot.json and refresh memory."""
-        if not updates:
-            return True
-        field_map = {
-            "stage_1": ("stage_1_id", "STAGE_1_ROLE_ID"),
-            "stage_2": ("stage_2_id", "STAGE_2_ROLE_ID"),
-            "basic_member": ("basic_member_role_id", "BASIC_MEMBER_ROLE_ID"),
-        }
-        try:
-            bot_data = cls._require_type(cls._read_json("bot.json"), dict, "config/bot.json")
-            roles = cls._require_type(bot_data.setdefault("roles", {}), dict, "config/bot.json:roles")
-            pending_attrs: list[tuple[str, int]] = []
-            for key, role_id in updates.items():
-                if key in field_map:
-                    json_key, attr_name = field_map[key]
-                    roles[json_key] = role_id
-                    pending_attrs.append((attr_name, role_id))
-                else:
-                    log.warning(f"Skipping system role_id update for unknown key '{key}' in bot.json.")
-            cls._write_json("bot.json", bot_data)
-            for attr_name, role_id in pending_attrs:
-                setattr(cls, attr_name, role_id)
-            return True
-        except Exception as e:
-            log.error(f"Error updating system role IDs in bot.json: {e}", exc_info=True)
-            return False
 
     @classmethod
     def validate(cls) -> str | None:

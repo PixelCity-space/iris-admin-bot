@@ -159,7 +159,7 @@ async def test_scenario_132_reaction_panel_resolves_role_and_custom_emoji_by_nam
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     inter = FakeInteraction(
         guild, alice, interaction_type=discord.InteractionType.component, data={"custom_id": f"rr_btn:{r_gamer.id}"}
@@ -184,20 +184,20 @@ async def test_scenario_133_unchanged_panel_skips_edit_while_title_change_edits_
     monkeypatch.setattr(Config, "REACTION_ROLES", copy.deepcopy(panel_cfg))
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     assert len(refs["general"].messages) == 1
     msg = refs["general"].messages[0]
     assert len(msg.edited_history) == 0
 
     # 2nd reboot unchanged -> 0 edits.
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     assert len(refs["general"].messages) == 1
     assert len(msg.edited_history) == 0
 
     # 3rd reboot with modified title -> edits in place, no new message posted.
     panel_cfg[0]["title"] = "Updated Title"
     monkeypatch.setattr(Config, "REACTION_ROLES", copy.deepcopy(panel_cfg))
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     assert len(refs["general"].messages) == 1
     assert len(msg.edited_history) == 1
 
@@ -223,7 +223,7 @@ async def test_scenario_134_clicking_button_for_deleted_role_returns_localized_e
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     guild.roles.remove(temp_role)
 
     inter = FakeInteraction(

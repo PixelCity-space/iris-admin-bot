@@ -48,7 +48,7 @@ async def test_scenario_40_reaction_role_panels_edit_existing_or_recreate_missin
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     # Existing panel was edited in place rather than reposted.
     assert len(existing_msg.edited_history) == 1
@@ -56,7 +56,7 @@ async def test_scenario_40_reaction_role_panels_edit_existing_or_recreate_missin
     assert new_panel_loc is not None and new_panel_loc[1] != 999999
 
     # Running init again with unchanged config must be a no-op (0 redundant API edits!).
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     assert len(existing_msg.edited_history) == 1
 
 
@@ -101,7 +101,7 @@ async def test_scenario_42_higher_role_triggers_hierarchy_error_cleanly(e2e_env,
     await db.reaction_roles.save_reaction_role_message(guild.id, "legacy_react", ch.id, panel_msg.id)
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     # Button click above hierarchy responds with error instead of failing interaction.
     inter = FakeInteraction(
         guild, alice, interaction_type=discord.InteractionType.component, data={"custom_id": f"rr_btn:{r_vip.id}"}

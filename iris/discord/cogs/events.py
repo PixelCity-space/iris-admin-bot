@@ -25,7 +25,7 @@ class EventsCog(commands.Cog):
         self._ensured_guild_members: dict[int, set[int]] = {}
 
     async def cog_load(self) -> None:
-        self.activity_tracker.buffering_enabled = True
+        self.activity_tracker.buffer.enabled = True
         if not self.flush_activity_loop.is_running():
             self.flush_activity_loop.start()
         if not self.check_inactivity_task.is_running():
@@ -34,14 +34,14 @@ class EventsCog(commands.Cog):
             self.cleanup_inactive_roles_task.start()
 
     async def cog_unload(self) -> None:
-        self.activity_tracker.buffering_enabled = False
+        self.activity_tracker.buffer.enabled = False
         self.flush_activity_loop.cancel()
         self.check_inactivity_task.cancel()
         self.cleanup_inactive_roles_task.cancel()
-        if self.activity_tracker.has_pending_activity:
+        if self.activity_tracker.buffer.has_pending:
             try:
                 loop = asyncio.get_running_loop()
-                task = loop.create_task(self.activity_tracker.flush_pending_activity())
+                task = loop.create_task(self.activity_tracker.buffer.flush())
                 task.add_done_callback(ActivityBuffer.log_flush_task_error)
             except RuntimeError:
                 log.warning("EventsCog unloaded without running event loop; buffered activity was not flushed.")
@@ -49,8 +49,8 @@ class EventsCog(commands.Cog):
     @tasks.loop(seconds=2.0)
     async def flush_activity_loop(self):
         try:
-            if self.activity_tracker.has_pending_activity:
-                await self.activity_tracker.flush_pending_activity()
+            if self.activity_tracker.buffer.has_pending:
+                await self.activity_tracker.buffer.flush()
         except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in flush_activity_loop: {e}", exc_info=True)
 
@@ -104,15 +104,12 @@ class EventsCog(commands.Cog):
             if self.bot.guilds:
                 await asyncio.gather(*(self._reconcile_guild_on_ready(g, db_sessions, now) for g in self.bot.guilds))
         finally:
-            startup_ev = getattr(self.bot, "startup_reconciled", None)
-            if startup_ev is not None:
-                startup_ev.set()
+            if self.bot.startup_reconciled is not None:
+                self.bot.startup_reconciled.set()
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         if message.author.bot or not message.guild:
-            return
-        if Config.is_channel_excluded(message.channel):
             return
 
         try:

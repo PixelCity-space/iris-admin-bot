@@ -7,7 +7,7 @@ import discord
 
 from iris.config import Config
 from iris.discord.cogs.events import EventsCog
-from iris.services.activity import ActivityProcessor
+from iris.services.activity_rules import ActivityProcessor
 from tests.e2e.fakes import FakeMessage, move_member_voice
 
 
@@ -137,7 +137,7 @@ async def test_scenario_106_main_and_alt_together_without_third_peer_score_zero_
     row = await db.activity.get_user_data(main_alice.id, guild.id)
     assert row["points_total"] == 0.0
     assert row["qualified_voice_minutes"] == 0.0
-    assert (await db.activity.get_user_profile_bundle(main_alice.id, guild.id))["partners"] == []
+    assert (await db.stats.get_user_profile_bundle(main_alice.id, guild.id))["partners"] == []
 
 
 async def test_scenario_107_stream_fallback_name_and_midstream_game_launch_splits_detail(e2e_env, monkeypatch):
@@ -253,7 +253,7 @@ async def test_scenario_110_startup_batch_game_sync_reconciles_stale_and_assigns
     assert (m1.id, guild.id, "WoW") in db_active
     assert (m2.id, guild.id, "WoW") in db_active
     assert (m3.id, guild.id, "Dota2") in db_active
-    m4_games = (await db.activity.get_user_profile_bundle(m4.id, guild.id))["top_games"]
+    m4_games = (await db.stats.get_user_profile_bundle(m4.id, guild.id))["top_games"]
     assert any(g["name"] == "Stellaris" and abs(g["minutes"] - 12.0) < 0.1 for g in m4_games)
 
 
@@ -353,7 +353,7 @@ async def test_scenario_113_simultaneous_spotify_game_and_voice_stream_isolate_s
     await bot.voice_tracker.handle_voice_state_update(alice, b2, a2)
 
     row = await db.activity.get_user_data(alice.id, guild.id)
-    top_games = (await db.activity.get_user_profile_bundle(alice.id, guild.id))["top_games"]
+    top_games = (await db.stats.get_user_profile_bundle(alice.id, guild.id))["top_games"]
     assert abs(row["spotify_minutes"] - 10.0) < 0.1
     assert abs(row["voice_minutes"] - 30.0) < 0.1
     assert abs(row["stream_minutes"] - 30.0) < 0.1

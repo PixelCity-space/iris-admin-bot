@@ -164,7 +164,7 @@ async def test_edge_05_graceful_shutdown_flushes_activity_and_archive_before_db_
             bot.activity_tracker._reaction_last_awarded.clear()
 
         order: list[str] = []
-        orig_flush_act = bot.activity_tracker.flush_pending_activity
+        orig_flush_act = bot.activity_tracker.buffer.flush
         orig_flush_arch = archive_cog.flush_pending_messages
         orig_db_close = db.close
 
@@ -192,7 +192,7 @@ async def test_edge_05_graceful_shutdown_flushes_activity_and_archive_before_db_
         real_bot.http_session = None
         real_bot.get_cog = lambda name: bot.cogs.get(name)
 
-        monkeypatch.setattr(bot.activity_tracker, "flush_pending_activity", track_act)
+        monkeypatch.setattr(bot.activity_tracker.buffer, "flush", track_act)
         monkeypatch.setattr(archive_cog, "flush_pending_messages", track_arch)
         monkeypatch.setattr(db, "close", track_close)
         monkeypatch.setattr(commands.Bot, "close", _fake_guild_close)
@@ -417,7 +417,7 @@ async def test_edge_12_main_and_two_alts_with_peer_record_single_overlap(e2e_env
     b, a = move_member_voice(alice, None)
     await bot.voice_tracker.handle_voice_state_update(alice, b, a)
 
-    bundle = await db.activity.get_user_profile_bundle(main_bob.id, guild.id)
+    bundle = await db.stats.get_user_profile_bundle(main_bob.id, guild.id)
     assert len(bundle["partners"]) == 1
     assert abs(bundle["partners"][0]["overlap"] - 12.0) < 0.1
 

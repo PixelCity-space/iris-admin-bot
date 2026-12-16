@@ -4,13 +4,17 @@ from collections.abc import Callable
 
 
 class BaseRepository:
-    def __init__(self, get_pool: Callable, on_activity_mutated: Callable[[int], None] | None = None):
+    def __init__(
+        self,
+        get_pool: Callable,
+        on_domain_mutated: Callable[[str, int], None] | None = None,
+    ):
         self._get_pool = get_pool
-        self._on_activity_mutated = on_activity_mutated
+        self._on_domain_mutated = on_domain_mutated
 
-    def _notify_activity_mutated(self, guild_id: int) -> None:
-        if self._on_activity_mutated is not None:
-            self._on_activity_mutated(guild_id)
+    def _notify_domain_mutated(self, domain: str, guild_id: int) -> None:
+        if self._on_domain_mutated is not None:
+            self._on_domain_mutated(domain, guild_id)
 
     @property
     def pool(self):

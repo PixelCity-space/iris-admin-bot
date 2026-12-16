@@ -5,6 +5,7 @@ import discord
 
 from iris.config import log
 
+NON_TRANSIENT_DB_ERRORS = (asyncpg.DataError, asyncpg.IntegrityConstraintViolationError)
 TRANSIENT_DB_ERRORS = (asyncpg.PostgresError, OSError, TimeoutError, RuntimeError)
 TRANSIENT_TASK_ERRORS = (asyncpg.PostgresError, discord.HTTPException, OSError, TimeoutError, RuntimeError)
 

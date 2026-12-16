@@ -314,6 +314,13 @@ class ActivityBuffer:
                     f"Flushed {prev_count} buffered activity events "
                     f"(users={len(user_batch)}, daily={len(daily_batch)}, rx_logs={len(rx_batch)})."
                 )
+            except (asyncpg.DataError, asyncpg.IntegrityConstraintViolationError) as e:
+                log.error(
+                    f"Dropping non-transient invalid activity batch of {prev_count} events "
+                    f"(users={len(user_batch)}, daily={len(daily_batch)}, rx_logs={len(rx_batch)}): "
+                    f"{type(e).__name__}: {e}",
+                    exc_info=True,
+                )
             except (asyncpg.PostgresError, OSError, TimeoutError, RuntimeError) as e:
                 self._restore_failed_batch(user_batch, daily_batch, rx_batch, prev_count)
                 log.error(

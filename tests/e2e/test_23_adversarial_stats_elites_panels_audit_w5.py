@@ -414,7 +414,7 @@ async def test_w5_33_unresolvable_role_name_in_button_panel_skips_bad_mapping(e2
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
 
     assert len(refs["general"].messages) == 1
     buttons = [c for c in _walk_components(refs["general"].messages[0].view.children) if isinstance(c, discord.ui.Button)]
@@ -441,13 +441,13 @@ async def test_w5_34_removing_reaction_after_restart_strips_mapped_role(e2e_env,
     )
 
     cog1 = ReactionRolesCog(bot)
-    await cog1.init_reaction_roles()
+    await cog1.service.init_panels()
     assert len(refs["general"].messages) == 1
     panel_msg = refs["general"].messages[0]
 
     # Simulate restart with fresh ReactionRolesCog instance.
     cog2 = ReactionRolesCog(bot)
-    await cog2.init_reaction_roles()
+    await cog2.service.init_panels()
     assert len(refs["general"].messages) == 1  # No duplicate posted.
 
     await cog2.on_raw_reaction_remove(
@@ -489,7 +489,7 @@ async def test_w5_35_static_and_animated_custom_emojis_match_by_id(e2e_env, monk
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     panel_msg = refs["general"].messages[0]
 
     await cog.on_raw_reaction_add(
@@ -545,7 +545,7 @@ async def test_w5_36_broken_panel_config_does_not_block_valid_sibling_panel(e2e_
     )
 
     cog = ReactionRolesCog(bot)
-    await cog.init_reaction_roles()
+    await cog.service.init_panels()
     assert len(refs["general"].messages) == 1
 
 
@@ -566,7 +566,7 @@ async def test_w5_37_html_avatar_bytes_and_missing_local_bg_still_send_valid_wel
     async def html_avatar(_url, session=None, use_cache=True):
         return b"<html><body>502 Bad Gateway</body></html>"
 
-    monkeypatch.setattr("iris.rendering.cards.fetch_image", html_avatar)
+    monkeypatch.setattr("iris.services.card_assets.fetch_image", html_avatar)
     cog = EventsCog(bot)
     await cog.on_member_join(alice)
 

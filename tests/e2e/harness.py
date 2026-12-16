@@ -50,13 +50,13 @@ def apply_default_test_config(monkeypatch, guild: FakeGuild) -> dict[str, Any]:
     monkeypatch.setattr(Config, "LEADERBOARD_LIMIT", 10)
     monkeypatch.setattr(Config, "REPORT_LOG_LIMIT", 300)
 
-    def _safe_update_elite_roles(updates: dict[str, int]) -> bool:
+    def _safe_update_elite_roles(_cfg, updates: dict[str, int]) -> bool:
         for key, role_id in updates.items():
             if key in Config.ELITE_ROLES and isinstance(Config.ELITE_ROLES[key], dict):
                 Config.ELITE_ROLES[key]["role_id"] = role_id
         return True
 
-    def _safe_update_bot_roles(updates: dict[str, int]) -> bool:
+    def _safe_update_bot_roles(_cfg, updates: dict[str, int]) -> bool:
         key_to_attr = {
             "stage_1": "STAGE_1_ROLE_ID",
             "stage_2": "STAGE_2_ROLE_ID",
@@ -68,8 +68,8 @@ def apply_default_test_config(monkeypatch, guild: FakeGuild) -> dict[str, Any]:
                 setattr(Config, attr, role_id)
         return True
 
-    monkeypatch.setattr(Config, "update_elite_role_ids", _safe_update_elite_roles)
-    monkeypatch.setattr(Config, "update_bot_role_ids", _safe_update_bot_roles)
+    monkeypatch.setattr("iris.discord.role_provisioning.persist_elite_role_ids", _safe_update_elite_roles)
+    monkeypatch.setattr("iris.discord.role_provisioning.persist_bot_role_ids", _safe_update_bot_roles)
     monkeypatch.setattr(Config, "WELCOME", {
         "enabled": True,
         "mode": "image",

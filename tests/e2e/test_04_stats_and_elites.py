@@ -57,13 +57,13 @@ async def test_scenario_21_me_builds_full_profile_without_leaderboard_scan(e2e_e
     )
 
     calls = {"lb": 0}
-    orig_lb = db.activity.get_leaderboard_data
+    orig_lb = db.stats.get_leaderboard_data
 
     async def spy_lb(*args, **kwargs):
         calls["lb"] += 1
         return await orig_lb(*args, **kwargs)
 
-    monkeypatch.setattr(db.activity, "get_leaderboard_data", spy_lb)
+    monkeypatch.setattr(db.stats, "get_leaderboard_data", spy_lb)
 
     cog = StatsCog(bot)
     inter = FakeInteraction(guild, alice)
@@ -181,7 +181,7 @@ async def test_scenario_26_monday_elites_run_silently_once_per_day(e2e_env, monk
             "hall_of_fame": {"role_id": 0, "name": "GOAT", "color": "0xFFD700"},
         },
     )
-    monkeypatch.setattr(Config, "update_elite_role_ids", lambda updates: True)
+    monkeypatch.setattr("iris.discord.role_provisioning.persist_elite_role_ids", lambda _cfg, updates: True)
 
     monday = datetime.datetime(2026, 12, 14, 0, 15, tzinfo=datetime.UTC)
     monkeypatch.setattr("iris.discord.cogs.elites.utc_now", lambda: monday)

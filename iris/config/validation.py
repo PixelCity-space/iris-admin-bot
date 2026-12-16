@@ -2,12 +2,25 @@
 
 import re
 
+from iris.utils.formatting import is_hex_color, parse_color
+
 _VALID_PRESENCE_CATEGORIES = frozenset({"stats", "elites", "games", "sassy"})
 _VALID_BUTTON_STYLES = frozenset({"primary", "secondary", "success", "danger", "blurple", "grey", "gray", "green", "red"})
+_CARD_COLOR_KEYS = (
+    "card_main_color",
+    "card_sub_color",
+    "card_bg_color",
+    "avatar_ring_color",
+    "overlay_color",
+)
 
 
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _is_positive_int(value: object) -> bool:
@@ -42,6 +55,11 @@ def _validate_reaction_roles(reaction_roles: list) -> str | None:
         if ident in seen_rr_ids:
             return f"Duplicate reaction role panel identifier {ident!r}"
         seen_rr_ids.add(ident)
+        if "color" in panel and panel["color"] not in (None, ""):
+            try:
+                parse_color(panel["color"], strict=True)
+            except ValueError as e:
+                return f"Reaction role panel {ident!r} has invalid 'color': {e}"
         channel_id = panel.get("channel_id")
         if not _is_positive_int(channel_id):
             return f"Reaction role panel {ident!r} is missing a valid positive integer 'channel_id'"
@@ -125,16 +143,55 @@ def validate_config(cfg) -> str | None:
         return "thresholds.inactive_game_days and thresholds.social_stats_days must be positive in config/activity.json"
     if cfg.ELITE_WIN_THRESHOLD <= 0:
         return "thresholds.elites_win_threshold must be positive in config/activity.json"
-    if cfg.VARIETY_MIN_MINUTES < 0 or cfg.BASIC_MEMBER_THRESHOLD_MINS < 0:
-        return "thresholds.variety_min_minutes and basic_member_time_threshold_minutes must be non-negative"
-    if cfg.POINTS_MESSAGE_SCALE <= 0:
+    if not _is_number(cfg.VARIETY_MIN_MINUTES) or cfg.VARIETY_MIN_MINUTES < 0:
+        return "thresholds.variety_min_minutes must be non-negative in config/activity.json"
+    if not _is_number(cfg.BASIC_MEMBER_THRESHOLD_MINS) or cfg.BASIC_MEMBER_THRESHOLD_MINS < 0:
+        return "thresholds.basic_member_time_threshold_minutes must be non-negative in config/activity.json"
+    if not _is_number(cfg.POINTS_MESSAGE_SCALE) or cfg.POINTS_MESSAGE_SCALE <= 0:
         return "scoring.points_message_scale must be positive in config/activity.json"
-    if cfg.CHECK_INTERVAL_HOURS <= 0:
+    for attr, field_name in (
+        ("POINTS_MESSAGE_BASE", "scoring.points_message_base"),
+        ("POINTS_MESSAGE_MAX", "scoring.points_message_max"),
+        ("MESSAGE_DUPLICATE_WINDOW_SECONDS", "scoring.message_duplicate_window_seconds"),
+        ("POINTS_REACTION", "scoring.points_reaction"),
+        ("REACTION_COOLDOWN_SECONDS", "scoring.reaction_cooldown_seconds"),
+        ("POINTS_VOICE", "scoring.points_voice_per_min"),
+        ("POINTS_STREAM_BONUS", "scoring.points_voice_streaming_bonus"),
+        ("POINTS_VIDEO_BONUS", "scoring.points_voice_video_bonus"),
+        ("POINTS_MEDIA_BONUS", "scoring.points_media_bonus"),
+    ):
+        val = getattr(cfg, attr)
+        if not _is_number(val) or val < 0:
+            return f"{field_name} must be a non-negative number in config/activity.json"
+    if not _is_number(cfg.CHECK_INTERVAL_HOURS) or cfg.CHECK_INTERVAL_HOURS <= 0:
         return "thresholds.check_interval_hours must be positive in config/activity.json"
-    if cfg.PRESENCE_ROTATION_MINUTES <= 0:
+    if not _is_number(cfg.PRESENCE_ROTATION_MINUTES) or cfg.PRESENCE_ROTATION_MINUTES <= 0:
         return "ui.presence_rotation_minutes must be positive in config/bot.json"
     if cfg.LEADERBOARD_LIMIT <= 0 or cfg.REPORT_LOG_LIMIT <= 0:
         return "ui.leaderboard_limit and ui.report_log_limit must be positive in config/bot.json"
+
+    for game_sub, game_role in cfg.DEFAULT_GAMES.items():
+        if not isinstance(game_sub, str) or not game_sub.strip() or not isinstance(game_role, str) or not game_role.strip():
+            return "ui.default_games entries must map non-empty strings in config/bot.json"
+
+    for elite_key, elite_cfg in cfg.ELITE_ROLES.items():
+        if isinstance(elite_cfg, dict) and "color" in elite_cfg and elite_cfg["color"] not in (None, ""):
+            try:
+                parse_color(elite_cfg["color"], strict=True)
+            except ValueError as e:
+                return f"elites.{elite_key}.color is invalid in config/elites.json: {e}"
+
+    for notif_key, notif_cfg in (("welcome", cfg.WELCOME), ("leave", cfg.LEAVE), ("boost", cfg.BOOST)):
+        if "color" in notif_cfg and notif_cfg["color"] not in (None, ""):
+            try:
+                parse_color(notif_cfg["color"], strict=True)
+            except ValueError as e:
+                return f"{notif_key}.color is invalid in config/notifications.json: {e}"
+        for color_key in _CARD_COLOR_KEYS:
+            val = notif_cfg.get(color_key)
+            if val not in (None, ""):
+                if not isinstance(val, str) or not is_hex_color(val.strip()):
+                    return f"{notif_key}.{color_key} must be a 6- or 8-digit hex color in config/notifications.json (got {val!r})"
 
     for cat in cfg.PRESENCE_ROTATION:
         if cat not in _VALID_PRESENCE_CATEGORIES:

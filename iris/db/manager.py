@@ -11,6 +11,7 @@ from iris.db.repositories import (
     GamesRepository,
     HistoryRepository,
     ReactionRolesRepository,
+    StatsRepository,
     VoiceRepository,
 )
 from iris.db.schema import ensure_schema
@@ -24,22 +25,36 @@ class DBManager:
         self.database_url = database_url or Config.DATABASE_URL
         self.pool = None
         self._telemetry_pool: TelemetryPool | None = None
-        self._activity_epochs: dict[int, int] = {}
+        self._epochs: dict[str, dict[int, int]] = {
+            "activity": {},
+            "voice": {},
+            "games": {},
+            "elites": {},
+            "archive": {},
+        }
+        self._global_archive_epoch: int = 0
 
-        self.activity = ActivityRepository(self._get_pool, on_activity_mutated=self.bump_activity_epoch)
-        self.voice = VoiceRepository(self._get_pool, on_activity_mutated=self.bump_activity_epoch)
-        self.games = GamesRepository(self._get_pool, on_activity_mutated=self.bump_activity_epoch)
+        self.activity = ActivityRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
+        self.voice = VoiceRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
+        self.games = GamesRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
         self.elites = ElitesRepository(self._get_pool)
         self.analytics = AnalyticsRepository(self._get_pool)
-        self.archive = ArchiveRepository(self._get_pool)
+        self.archive = ArchiveRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
         self.history = HistoryRepository(self._get_pool)
         self.reaction_roles = ReactionRolesRepository(self._get_pool)
+        self.stats = StatsRepository(self._get_pool)
 
-    def get_activity_epoch(self, guild_id: int) -> int:
-        return self._activity_epochs.get(guild_id, 0)
+    def get_epoch(self, domain: str, guild_id: int) -> int:
+        if domain == "archive":
+            return self._epochs["archive"].get(guild_id, 0) + self._global_archive_epoch
+        return self._epochs.get(domain, {}).get(guild_id, 0)
 
-    def bump_activity_epoch(self, guild_id: int) -> None:
-        self._activity_epochs[guild_id] = self._activity_epochs.get(guild_id, 0) + 1
+    def bump_epoch(self, domain: str, guild_id: int) -> None:
+        if domain == "archive" and guild_id == 0:
+            self._global_archive_epoch += 1
+            return
+        bucket = self._epochs.setdefault(domain, {})
+        bucket[guild_id] = bucket.get(guild_id, 0) + 1
 
     def _get_pool(self):
         if self.pool is None:

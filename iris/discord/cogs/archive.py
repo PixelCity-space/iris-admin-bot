@@ -7,7 +7,7 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, log
-from iris.discord.base import TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error
+from iris.discord.base import NON_TRANSIENT_DB_ERRORS, TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error
 from iris.discord.checks import is_loggable_author_id, is_loggable_user
 from iris.services.archive_sync import HistoricalArchiveSync, build_archive_record
 
@@ -69,6 +69,11 @@ class ArchiveCog(commands.Cog):
             try:
                 await self.db.archive.insert_messages_batch(batch)
                 log.debug(f"Flushed {len(batch)} archived messages to DB.")
+            except NON_TRANSIENT_DB_ERRORS as e:
+                log.error(
+                    f"Dropping non-transient invalid archive batch ({len(batch)} messages): {type(e).__name__}: {e}",
+                    exc_info=True,
+                )
             except TRANSIENT_DB_ERRORS as e:
                 restored = batch + self._pending_messages
                 if len(restored) > _MAX_PENDING_ARCHIVE_MESSAGES:
@@ -115,10 +120,7 @@ class ArchiveCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     def _set_historical_sync_interval(self, seconds: float) -> None:
-        sync_loop = self.historical_sync_loop
-        change_interval = getattr(sync_loop, "change_interval", None)
-        if callable(change_interval):
-            change_interval(seconds=seconds)
+        self.historical_sync_loop.change_interval(seconds=seconds)
 
     @tasks.loop(seconds=60.0)
     async def historical_sync_loop(self):
@@ -138,7 +140,10 @@ class ArchiveCog(commands.Cog):
         if not Config.LOGGING.get("archive", {}).get("enabled", False):
             return
         guild = message.guild
-        if guild is None or not is_loggable_user(self.bot.user, message.author, True):
+        if guild is None:
+            return
+        if not is_loggable_user(self.bot.user, message.author, True):
+            log.debug(f"Skipped archiving message {message.id}: author {message.author.id} excluded by log policy.")
             return
         try:
             record = build_archive_record(message, guild.id)
@@ -156,6 +161,25 @@ class ArchiveCog(commands.Cog):
                 f"Error archiving message {message.id} (guild={guild.id}, channel={message.channel.id}): {e}",
                 exc_info=True,
             )
+
+    @staticmethod
+    def _record_to_dict(rec: tuple) -> dict:
+        return {
+            "user_id": rec[3],
+            "username": rec[4],
+            "is_bot": bool(rec[5]),
+            "content": rec[6],
+            "attachments": rec[7],
+            "timestamp": rec[8],
+        }
+
+    async def resolve_pending_message(self, message_id: int) -> dict | None:
+        """Return a pending buffered archive snapshot if message_id has not flushed yet."""
+        async with self._flush_lock:
+            for rec in self._pending_messages:
+                if rec[0] == message_id:
+                    return self._record_to_dict(rec)
+        return None
 
     def _store_edit_snapshot(self, message_id: int, after_content: str, snapshot: dict | None) -> None:
         key = (message_id, after_content)
@@ -187,12 +211,14 @@ class ArchiveCog(commands.Cog):
         cached_msg = payload.cached_message
         if cached_msg is not None:
             if not cached_msg.guild or not is_loggable_user(self.bot.user, cached_msg.author, True):
+                log.debug(f"Skipped archive edit for cached msg {payload.message_id}: author excluded by log policy.")
                 return
         else:
             author_data = payload.data.get("author", {})
             if not is_loggable_author_id(
                 self.bot.user, author_data.get("id"), bool(author_data.get("bot")), is_guild=True
             ):
+                log.debug(f"Skipped archive edit for uncached msg {payload.message_id}: author excluded by log policy.")
                 return
 
         key = (payload.message_id, after_content)
@@ -200,13 +226,24 @@ class ArchiveCog(commands.Cog):
         fut: asyncio.Future[tuple[bool, dict | None]] = loop.create_future()
         self._inflight_edits[key] = fut
         try:
-            if any(rec[0] == payload.message_id for rec in self._pending_messages):
-                await self.flush_pending_messages()
-            archive_msg = await self.db.archive.get_and_update_message_content(
-                payload.message_id,
-                after_content,
-                allow_update=lambda m: is_loggable_author_id(self.bot.user, m["user_id"], m["is_bot"], is_guild=True),
-            )
+            archive_msg: dict | None = None
+            handled_in_buffer = False
+            async with self._flush_lock:
+                for idx, rec in enumerate(self._pending_messages):
+                    if rec[0] == payload.message_id:
+                        archive_msg = self._record_to_dict(rec)
+                        if rec[6] != after_content and is_loggable_author_id(
+                            self.bot.user, rec[3], bool(rec[5]), is_guild=True
+                        ):
+                            self._pending_messages[idx] = (*rec[:6], after_content, *rec[7:])
+                        handled_in_buffer = True
+                        break
+            if not handled_in_buffer:
+                archive_msg = await self.db.archive.get_and_update_message_content(
+                    payload.message_id,
+                    after_content,
+                    allow_update=lambda m: is_loggable_author_id(self.bot.user, m["user_id"], m["is_bot"], is_guild=True),
+                )
             self._store_edit_snapshot(payload.message_id, after_content, archive_msg)
             if not fut.done():
                 fut.set_result((True, archive_msg))

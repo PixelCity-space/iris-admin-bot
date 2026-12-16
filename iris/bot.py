@@ -113,8 +113,8 @@ class IrisBot(commands.Bot):
 
     async def close(self):
         try:
-            if self.activity_tracker.has_pending_activity:
-                await self.activity_tracker.flush_pending_activity()
+            if self.activity_tracker.buffer.has_pending:
+                await self.activity_tracker.buffer.flush()
         except Exception as e:
             log.error(f"Error flushing pending activity on shutdown: {type(e).__name__}: {e}", exc_info=True)
 

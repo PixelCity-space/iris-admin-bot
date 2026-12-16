@@ -10,7 +10,7 @@ from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.boost import BoostCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
-from iris.rendering.cards import get_welcome_card
+from iris.services.card_assets import get_welcome_card
 from iris.services.notifications import NotificationService
 from tests.e2e.fakes import FakeMessage
 
@@ -62,7 +62,7 @@ async def test_scenario_33_corrupt_avatar_and_long_username_render_without_crash
     async def bad_fetch(url, session=None):
         return b"not-a-valid-png-header"
 
-    monkeypatch.setattr("iris.rendering.cards.fetch_image", bad_fetch)
+    monkeypatch.setattr("iris.services.card_assets.fetch_image", bad_fetch)
 
     buf = await get_welcome_card(
         avatar_url="https://cdn.example.com/broken.png",

@@ -57,6 +57,7 @@ class ArchiveRepository(BaseRepository):
                 _INSERT_MESSAGE_SQL,
                 message_id, guild_id, channel_id, user_id, username, is_bot, content, attachments, ts,
             )
+        self._notify_domain_mutated("archive", guild_id)
 
     async def insert_messages_batch(self, records: list[tuple]) -> None:
         if not records:
@@ -79,6 +80,8 @@ class ArchiveRepository(BaseRepository):
                 )
                 ON CONFLICT (message_id) DO NOTHING
             """, mids, gids, cids, uids, unames, is_bots, contents, atts, timestamps)
+        for gid in set(gids):
+            self._notify_domain_mutated("archive", gid)
 
     async def get_and_update_message_content(
         self,
@@ -142,5 +145,7 @@ class ArchiveRepository(BaseRepository):
                     return total_deleted
                 total_deleted += batch_deleted
                 if batch_deleted < _PRUNE_BATCH_SIZE:
+                    if total_deleted > 0:
+                        self._notify_domain_mutated("archive", 0)
                     return total_deleted
 

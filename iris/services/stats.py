@@ -48,11 +48,8 @@ class StatsEngine:
         self._rank_cache: OrderedDict[tuple[int, int, int | None, int], tuple[float, int]] = OrderedDict()
         self._leaderboard_cache: OrderedDict[tuple[int, int | None, int, int], tuple[float, dict[int, dict]]] = OrderedDict()
 
-    def _get_activity_epoch(self, guild_id: int) -> int:
-        return self.db.get_activity_epoch(guild_id)
-
     def _get_cached_leaderboard(self, guild_id: int, days: int | None, limit: int) -> dict[int, dict] | None:
-        key = (guild_id, days, limit, self._get_activity_epoch(guild_id))
+        key = (guild_id, days, limit, self.db.get_epoch("activity", guild_id))
         entry = self._leaderboard_cache.get(key)
         if entry is None:
             return None
@@ -64,7 +61,7 @@ class StatsEngine:
         return None
 
     def _set_cached_leaderboard(self, guild_id: int, days: int | None, limit: int, data: dict[int, dict]) -> None:
-        key = (guild_id, days, limit, self._get_activity_epoch(guild_id))
+        key = (guild_id, days, limit, self.db.get_epoch("activity", guild_id))
         self._leaderboard_cache[key] = (time.monotonic(), {uid: dict(stats) for uid, stats in data.items()})
         self._leaderboard_cache.move_to_end(key)
         while len(self._leaderboard_cache) > _LEADERBOARD_CACHE_MAX:
@@ -73,16 +70,16 @@ class StatsEngine:
     async def _flush_buffered_activity(self) -> None:
         if self.bot is None:
             return
-        tracker = self.bot.activity_tracker
-        if tracker.has_pending_activity:
-            await tracker.flush_pending_activity()
+        buf = self.bot.activity_tracker.buffer
+        if buf.has_pending:
+            await buf.flush()
 
     async def _flush_buffered_activity_for_user(self, user_id: int, guild_id: int) -> None:
         if self.bot is None:
             return
-        tracker = self.bot.activity_tracker
-        if tracker.buffer.has_pending_for_user(user_id, guild_id):
-            await tracker.flush_pending_activity()
+        buf = self.bot.activity_tracker.buffer
+        if buf.has_pending_for_user(user_id, guild_id):
+            await buf.flush()
 
     def _apply_pending_activity(self, guild_id: int, days: int | None, data: dict[int, dict]) -> None:
         if self.bot is None:
@@ -90,7 +87,7 @@ class StatsEngine:
         self.bot.activity_tracker.buffer.apply_to_leaderboard_data(guild_id, days, data)
 
     def _get_cached_rank(self, guild_id: int, user_id: int, days: int | None) -> int | None:
-        key = (guild_id, user_id, days, self._get_activity_epoch(guild_id))
+        key = (guild_id, user_id, days, self.db.get_epoch("activity", guild_id))
         entry = self._rank_cache.get(key)
         if entry is None:
             return None
@@ -104,7 +101,7 @@ class StatsEngine:
     def _set_cached_rank(self, guild_id: int, user_id: int, days: int | None, rank: int | None) -> None:
         if rank is None:
             return
-        key = (guild_id, user_id, days, self._get_activity_epoch(guild_id))
+        key = (guild_id, user_id, days, self.db.get_epoch("activity", guild_id))
         self._rank_cache[key] = (time.monotonic(), rank)
         self._rank_cache.move_to_end(key)
         while len(self._rank_cache) > _RANK_CACHE_MAX:
@@ -140,7 +137,7 @@ class StatsEngine:
         data = self._get_cached_leaderboard(guild.id, days, fetch_limit)
         if data is None:
             log.debug(f"Leaderboard cache MISS: guild={guild.id}, days={days}, limit={fetch_limit}")
-            data = await self.db.activity.get_leaderboard_data(
+            data = await self.db.stats.get_leaderboard_data(
                 guild.id,
                 days,
                 limit=fetch_limit,
@@ -244,22 +241,27 @@ class StatsEngine:
                 raise ValueError(f"days must be positive, got {days!r}")
             cached_rank = self._get_cached_rank(guild.id, user_id, days)
             if cached_rank is not None:
+                log.debug(f"Rank cache HIT: guild={guild.id}, user={user_id}, days={days}")
                 rank = cached_rank
-                u_stats = await self.db.activity.get_user_stats_for_period(user_id, guild.id, days)
+                u_stats = await self.db.stats.get_user_stats_for_period(user_id, guild.id, days)
             else:
+                log.debug(f"Rank cache MISS: guild={guild.id}, user={user_id}, days={days}")
                 rank, u_stats = await asyncio.gather(
-                    self.db.activity.get_user_rank(user_id, guild.id, days, excluded_user_ids=excluded_ids or None),
-                    self.db.activity.get_user_stats_for_period(user_id, guild.id, days),
+                    self.db.stats.get_user_rank(user_id, guild.id, days, excluded_user_ids=excluded_ids or None),
+                    self.db.stats.get_user_stats_for_period(user_id, guild.id, days),
                 )
                 self._set_cached_rank(guild.id, user_id, days, rank)
         else:
             if u_raw:
                 rank = self._get_cached_rank(guild.id, user_id, None)
                 if rank is None:
-                    rank = await self.db.activity.get_user_rank(
+                    log.debug(f"Rank cache MISS: guild={guild.id}, user={user_id}, days=None")
+                    rank = await self.db.stats.get_user_rank(
                         user_id, guild.id, None, excluded_user_ids=excluded_ids or None
                     )
                     self._set_cached_rank(guild.id, user_id, None, rank)
+                else:
+                    log.debug(f"Rank cache HIT: guild={guild.id}, user={user_id}, days=None")
             else:
                 rank = None
             if u_raw:
@@ -319,7 +321,11 @@ class StatsEngine:
         now_utc = utc_now()
 
         cached_rank = self._get_cached_rank(guild.id, user_id, None)
-        bundle = await self.db.activity.get_user_profile_bundle(
+        log.debug(
+            f"Profile bundle rank cache {'HIT' if cached_rank is not None else 'MISS'}: "
+            f"guild={guild.id}, user={user_id}"
+        )
+        bundle = await self.db.stats.get_user_profile_bundle(
             user_id,
             guild.id,
             social_days=social_days,

@@ -1,10 +1,31 @@
-"""Centralized access checks for Owner/Dev-only vs Everyone commands."""
+"""Centralized Discord access, channel exclusion, and loggability policy checks."""
+
+from typing import Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from iris.config import Config
+
+
+def is_channel_excluded(channel_or_id: Any, guild: Any = None) -> bool:
+    """Return True if a channel, its parent channel (for threads), or its ID is excluded."""
+    if channel_or_id is None:
+        return False
+    if isinstance(channel_or_id, int):
+        if channel_or_id in Config.EXCLUDED_CHANNELS:
+            return True
+        if guild is not None:
+            getter = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
+            resolved = getter(channel_or_id) if getter else None
+            if resolved is not None:
+                return getattr(resolved, "parent_id", None) in Config.EXCLUDED_CHANNELS
+        return False
+
+    if getattr(channel_or_id, "id", None) in Config.EXCLUDED_CHANNELS:
+        return True
+    return getattr(channel_or_id, "parent_id", None) in Config.EXCLUDED_CHANNELS
 
 
 def is_loggable_author_id(bot_user, user_id: int | str | None, is_bot: bool, is_guild: bool = True) -> bool:

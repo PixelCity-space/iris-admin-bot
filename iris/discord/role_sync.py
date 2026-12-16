@@ -128,9 +128,13 @@ def _preflight_can_edit_roles(
     """Validate bot manage_roles permission and role hierarchy before issuing REST role changes."""
     guild = getattr(member, "guild", None)
     bot_member = getattr(guild, "me", None)
-    if bot_member is None:
-        return True
     guild_name = guild.name if guild is not None else "<no guild>"
+    if bot_member is None:
+        log.warning(
+            f"Skipped {role_label} [{role_desc}] for {member.display_name} ({member.id}) "
+            f"in {guild_name}: guild.me not cached for permission preflight."
+        )
+        return False
 
     perms = getattr(bot_member, "guild_permissions", None)
     if perms is not None and not perms.manage_roles:

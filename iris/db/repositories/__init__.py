@@ -5,6 +5,7 @@ from iris.db.repositories.elites import ElitesRepository
 from iris.db.repositories.games import GamesRepository
 from iris.db.repositories.history import HistoryRepository
 from iris.db.repositories.reaction_roles import ReactionRolesRepository
+from iris.db.repositories.stats import StatsRepository
 from iris.db.repositories.voice import VoiceRepository
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     "GamesRepository",
     "HistoryRepository",
     "ReactionRolesRepository",
+    "StatsRepository",
     "VoiceRepository",
 ]

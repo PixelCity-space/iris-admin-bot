@@ -2,6 +2,7 @@
 
 import datetime
 
+from iris.config import log
 from iris.db.base import BaseRepository
 from iris.utils import ensure_utc, to_naive_utc, utc_now, utc_today
 
@@ -17,22 +18,47 @@ class VoiceRepository(BaseRepository):
         is_streaming: bool,
         stream_name: str | None,
         is_qualified: bool = False,
+        touch_activity: bool = False,
     ) -> None:
-        joined_at = to_naive_utc(joined_at)
+        joined_at_naive = to_naive_utc(joined_at)
         async with self.pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO active_voice_sessions (
-                    user_id, guild_id, channel_id, joined_at, multiplier, is_streaming, stream_name, is_qualified
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                ON CONFLICT(user_id, guild_id) DO UPDATE SET
-                    channel_id = EXCLUDED.channel_id,
-                    joined_at = EXCLUDED.joined_at,
-                    multiplier = EXCLUDED.multiplier,
-                    is_streaming = EXCLUDED.is_streaming,
-                    stream_name = EXCLUDED.stream_name,
-                    is_qualified = EXCLUDED.is_qualified
-            """, user_id, guild_id, channel_id, joined_at, multiplier, 1 if is_streaming else 0, stream_name, 1 if is_qualified else 0)
+            if touch_activity:
+                await conn.execute("""
+                    WITH avs AS (
+                        INSERT INTO active_voice_sessions (
+                            user_id, guild_id, channel_id, joined_at, multiplier, is_streaming, stream_name, is_qualified
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                        ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                            channel_id = EXCLUDED.channel_id,
+                            joined_at = EXCLUDED.joined_at,
+                            multiplier = EXCLUDED.multiplier,
+                            is_streaming = EXCLUDED.is_streaming,
+                            stream_name = EXCLUDED.stream_name,
+                            is_qualified = EXCLUDED.is_qualified
+                    ),
+                    ua AS (
+                        INSERT INTO user_activity (user_id, guild_id, last_active)
+                        VALUES ($1, $2, $4)
+                        ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                            last_active = EXCLUDED.last_active
+                    )
+                    SELECT 1
+                """, user_id, guild_id, channel_id, joined_at_naive, multiplier, 1 if is_streaming else 0, stream_name, 1 if is_qualified else 0)
+            else:
+                await conn.execute("""
+                    INSERT INTO active_voice_sessions (
+                        user_id, guild_id, channel_id, joined_at, multiplier, is_streaming, stream_name, is_qualified
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                    ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                        channel_id = EXCLUDED.channel_id,
+                        joined_at = EXCLUDED.joined_at,
+                        multiplier = EXCLUDED.multiplier,
+                        is_streaming = EXCLUDED.is_streaming,
+                        stream_name = EXCLUDED.stream_name,
+                        is_qualified = EXCLUDED.is_qualified
+                """, user_id, guild_id, channel_id, joined_at_naive, multiplier, 1 if is_streaming else 0, stream_name, 1 if is_qualified else 0)
 
     async def get_active_voice_sessions(self) -> dict[tuple[int, int], dict]:
         async with self.pool.acquire() as conn:
@@ -55,16 +81,23 @@ class VoiceRepository(BaseRepository):
         """Batch-upsert active voice sessions during startup reconciliation."""
         if not records:
             return
-        normalized = [
-            (uid, gid, cid, to_naive_utc(joined_at), mult, 1 if is_streaming else 0, sname, 1 if is_qualified else 0)
-            for uid, gid, cid, joined_at, mult, is_streaming, sname, is_qualified in records
-        ]
+        uids = [r[0] for r in records]
+        gids = [r[1] for r in records]
+        cids = [r[2] for r in records]
+        joined_ats = [to_naive_utc(r[3]) for r in records]
+        mults = [r[4] for r in records]
+        stream_flags = [1 if r[5] else 0 for r in records]
+        snames = [r[6] for r in records]
+        qual_flags = [1 if r[7] else 0 for r in records]
         async with self.pool.acquire() as conn:
-            await conn.executemany("""
+            await conn.execute("""
                 INSERT INTO active_voice_sessions (
                     user_id, guild_id, channel_id, joined_at, multiplier, is_streaming, stream_name, is_qualified
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                SELECT * FROM UNNEST(
+                    $1::bigint[], $2::bigint[], $3::bigint[], $4::timestamp[],
+                    $5::real[], $6::integer[], $7::text[], $8::integer[]
+                )
                 ON CONFLICT(user_id, guild_id) DO UPDATE SET
                     channel_id = EXCLUDED.channel_id,
                     joined_at = EXCLUDED.joined_at,
@@ -72,7 +105,7 @@ class VoiceRepository(BaseRepository):
                     is_streaming = EXCLUDED.is_streaming,
                     stream_name = EXCLUDED.stream_name,
                     is_qualified = EXCLUDED.is_qualified
-            """, normalized)
+            """, uids, gids, cids, joined_ats, mults, stream_flags, snames, qual_flags)
 
     async def finalize_voice_session_tx(
         self,
@@ -162,12 +195,22 @@ class VoiceRepository(BaseRepository):
                             overlap_records.append((partner_id, user_id, guild_id, today, o_mins))
                         if overlap_records:
                             overlap_records.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
-                            await conn.executemany("""
+                            o_u1 = [r[0] for r in overlap_records]
+                            o_u2 = [r[1] for r in overlap_records]
+                            o_gids = [r[2] for r in overlap_records]
+                            o_dates = [r[3] for r in overlap_records]
+                            o_mins_list = [r[4] for r in overlap_records]
+                            await conn.execute("""
                                 INSERT INTO voice_overlaps (user_id1, user_id2, guild_id, date, overlap_minutes)
-                                VALUES ($1, $2, $3, $4, $5)
+                                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::date[], $5::real[])
                                 ON CONFLICT(user_id1, user_id2, guild_id, date) DO UPDATE SET
                                     overlap_minutes = voice_overlaps.overlap_minutes + EXCLUDED.overlap_minutes
-                            """, overlap_records)
+                            """, o_u1, o_u2, o_gids, o_dates, o_mins_list)
+            else:
+                log.warning(
+                    f"Finalized voice session without valid channel_id ({channel_id}) for "
+                    f"user={user_id}, guild={guild_id}; skipped voice_sessions/overlaps history."
+                )
             if out_stats is not None:
                 qual_total = await conn.fetchval(
                     "SELECT qualified_voice_minutes FROM user_activity WHERE user_id = $1 AND guild_id = $2",
@@ -176,6 +219,9 @@ class VoiceRepository(BaseRepository):
                 )
                 out_stats["qualified_voice_minutes"] = float(qual_total or 0.0)
 
-            self._notify_activity_mutated(guild_id)
+            self._notify_domain_mutated("activity", guild_id)
+            self._notify_domain_mutated("voice", guild_id)
+            if is_streaming:
+                self._notify_domain_mutated("elites", guild_id)
             return mins
 

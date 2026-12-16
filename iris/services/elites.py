@@ -23,19 +23,15 @@ def select_top_eligible_elites(guild: discord.Guild, candidates, limit: int = 2)
         uid, val = row[0], row[1]
         member = guild.get_member(uid)
         if not member:
+            log.debug(f"Elite candidate {uid} skipped in {guild.name}: member not cached/departed.")
             continue
         if exclude_role_id != 0 and any(r.id == exclude_role_id for r in member.roles):
+            log.debug(f"Elite candidate {uid} ({member.display_name}) skipped in {guild.name}: has exclude role {exclude_role_id}.")
             continue
         selected.append((uid, val))
         if len(selected) >= limit:
             break
     return selected
-
-
-def select_eligible_elite(guild: discord.Guild, candidates):
-    """Pick the highest-ranked guild member not excluded by ELITE_EXCLUDE_ROLE_ID."""
-    top = select_top_eligible_elites(guild, candidates, limit=1)
-    return top[0] if top else None
 
 
 def build_categories(
@@ -47,7 +43,8 @@ def build_categories(
     categories = {}
     for cat_id, cfg_key in ELITE_CATEGORY_CONFIG_MAP.items():
         candidates = stats.get(cat_id, [])
-        winner = select_eligible_elite(guild, candidates)
+        top = select_top_eligible_elites(guild, candidates, limit=1)
+        winner = top[0] if top else None
         cfg = Config.ELITE_ROLES.get(cfg_key, {})
         role_id = resolved_role_ids.get(cfg_key, 0) if resolved_role_ids is not None else cfg.get("role_id", 0)
         categories[cat_id] = (winner, role_id)
@@ -72,7 +69,7 @@ class ElitesService:
     async def _get_weekly_elite_stats_cached(
         self, guild_id: int, start_date: datetime.date, today: datetime.date
     ) -> dict:
-        epoch = self.db.get_activity_epoch(guild_id)
+        epoch = self.db.get_epoch("elites", guild_id)
         key = (guild_id, start_date, today, epoch)
         entry = self._weekly_stats_cache.get(key)
         if entry is not None:
@@ -92,7 +89,7 @@ class ElitesService:
     async def _get_user_weekly_and_wins_cached(
         self, guild_id: int, main_id: int, start_date: datetime.date, today: datetime.date
     ) -> tuple[dict, int]:
-        epoch = self.db.get_activity_epoch(guild_id)
+        epoch = self.db.get_epoch("elites", guild_id)
         key = (guild_id, main_id, start_date, today, epoch)
         entry = self._user_weekly_cache.get(key)
         if entry is not None:
@@ -192,8 +189,11 @@ class ElitesService:
         hof_candidates: list[tuple[int, discord.Member, int]] = []
         for _cat_id, uid, role_id in winners:
             member = guild.get_member(uid)
+            if member is None:
+                log.warning(f"Cannot grant Elite role {role_id} to winner {uid} in {guild.name}: member not found in guild cache.")
+                continue
             role = guild.get_role(role_id) if role_id else None
-            if member and role and role not in member.roles:
+            if role and role not in member.roles:
                 role_adds.append(
                     safe_edit_member_roles(member, add=(role,), role_label="Elite role", raise_on_http=True)
                 )
