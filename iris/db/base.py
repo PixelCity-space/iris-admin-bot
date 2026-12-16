@@ -3,6 +3,13 @@
 from collections.abc import Callable
 
 
+def require_positive_int(value: int, label: str) -> int:
+    """Validate that value is a strictly positive integer (excluding bool)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{label} must be a positive integer, got {value!r}")
+    return value
+
+
 class BaseRepository:
     def __init__(
         self,

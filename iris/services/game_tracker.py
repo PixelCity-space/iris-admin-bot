@@ -58,10 +58,6 @@ class GameTracker:
                 has_spotify = True
         return games, has_spotify
 
-    def _get_games(self, member: discord.Member) -> set[str]:
-        games, _ = self._extract_activities(member)
-        return games
-
     @staticmethod
     def _is_role_eligible_game(game: str) -> bool:
         if Config.GAME_ROLE_PREFIX and game.startswith(Config.GAME_ROLE_PREFIX):
@@ -98,7 +94,10 @@ class GameTracker:
                 continue
             if await safe_edit_member_roles(target, add=(role,), role_label="game role"):
                 newly_assigned = True
-                log.info(f"Assigned {game} to {target.name}")
+                log.info(
+                    f"Assigned {game} to {target.name} ({target.id}) "
+                    f"(main={main_id}, guild={member.guild.id})"
+                )
                 if log_immediately:
                     await self.db.history.log_role(main_id, member.guild.id, game, action="ADDED")
         return newly_assigned
@@ -106,8 +105,14 @@ class GameTracker:
     async def _stop_session(self, main_id: int, guild_id: int, game_name: str, is_spotify: bool = False) -> None:
         key = (main_id, guild_id, game_name)
         start_time = await self.db.games.end_game_session(main_id, guild_id, game_name)
-        if key in self.active_sessions:
-            start_time = self.active_sessions.pop(key)
+        in_memory_start = self.active_sessions.pop(key, None)
+        if in_memory_start is not None:
+            if start_time is None:
+                log.warning(
+                    f"Game session drift: active in memory but missing in DB "
+                    f"(game='{game_name}', main={main_id}, guild={guild_id}); using memory start_time."
+                )
+            start_time = in_memory_start
 
         if not start_time:
             log.debug(
@@ -122,10 +127,10 @@ class GameTracker:
 
         if is_spotify:
             await self.db.activity.add_spotify_minutes(main_id, guild_id, duration)
-            log.info(f"Logged {duration:.2f}m of Spotify for Main ID {main_id}")
+            log.info(f"Logged {duration:.2f}m of Spotify for main={main_id} in guild={guild_id}")
         else:
             await self.db.games.add_game_minutes(main_id, guild_id, game_name, duration)
-            log.info(f"Logged {duration:.2f}m of {game_name} for Main ID {main_id}")
+            log.info(f"Logged {duration:.2f}m of {game_name} for main={main_id} in guild={guild_id}")
 
     async def sync_guild_games_on_ready(self, guild: discord.Guild, human_members: list[discord.Member]) -> None:
         """Batch-reconcile all guild members' game sessions and roles on startup/reconnect."""
@@ -180,6 +185,10 @@ class GameTracker:
                 if key in self.active_sessions:
                     start_time = self.active_sessions.pop(key)
                 if not start_time:
+                    log.warning(
+                        f"Game startup sync skipped stale session without start_time: "
+                        f"main={key[0]}, guild={key[1]}, game={key[2]!r}"
+                    )
                     continue
                 duration = (now - ensure_utc(start_time)).total_seconds() / 60
                 if duration <= 0.1:
@@ -250,7 +259,7 @@ class GameTracker:
                 )
         if all_stale or sessions_to_start or assigned_count:
             log.debug(
-                f"Game startup sync for {guild.name}: ended={len(all_stale)}, "
+                f"Game startup sync for {guild.name} ({guild.id}): ended={len(all_stale)}, "
                 f"started={len(sessions_to_start)}, roles_assigned={assigned_count}."
             )
 
@@ -369,8 +378,8 @@ class GameTracker:
                     async with sem:
                         if await safe_edit_member_roles(member, remove=(role,), role_label="inactive game role"):
                             log.info(
-                                f"Removed inactive role {role_name} from {member.name} "
-                                f"({Config.INACTIVE_GAME_DAYS} days inactivity)"
+                                f"Removed inactive role {role_name} from {member.name} ({member.id}, main={uid}) "
+                                f"in {guild.name} ({guild.id}) ({Config.INACTIVE_GAME_DAYS} days inactivity)"
                             )
                             removed_any = True
                             role_logs.append((uid, guild.id, role_name, "REMOVED"))
@@ -383,6 +392,12 @@ class GameTracker:
                 self.db.games.clear_bot_assigned_batch(removals_to_db),
                 self.db.history.log_roles_batch(role_logs),
             )
-            log.info(f"Inactive game role cleanup complete for {guild.name}: removed {len(removals_to_db)} role(s).")
+            log.info(
+                f"Inactive game role cleanup complete for {guild.name} ({guild.id}): "
+                f"removed {len(removals_to_db)} role(s)."
+            )
         else:
-            log.debug(f"Inactive game role cleanup complete for {guild.name}: {len(inactive)} candidate(s), 0 roles removed.")
+            log.debug(
+                f"Inactive game role cleanup complete for {guild.name} ({guild.id}): "
+                f"{len(inactive)} candidate(s), 0 roles removed."
+            )

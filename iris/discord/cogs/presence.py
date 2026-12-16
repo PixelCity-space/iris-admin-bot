@@ -2,12 +2,11 @@ import asyncio
 import random
 import time
 
-import asyncpg
 import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, Messages, log
-from iris.discord.base import log_task_error
+from iris.discord.base import NON_TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error
 from iris.ui.spotlight import get_category_labels
 
 _PRESENCE_CACHE_TTL_SECONDS = 600.0
@@ -35,6 +34,7 @@ class PresenceCog(commands.Cog):
         if not self.bot.is_ready():
             return
 
+        category = "unknown"
         try:
             if not self.categories:
                 activity = discord.Activity(type=discord.ActivityType.watching, name=Messages.PRESENCE_WATCHING)
@@ -96,9 +96,10 @@ class PresenceCog(commands.Cog):
                             name=Messages.PRESENCE_PRAISING_ELITE.replace("{user}", name).replace("{category}", cat_name),
                         )
                     else:
-                        log.debug(f"No active Elite categories found in elite_history for guild {gid}; falling back to sassy.")
+                        log.debug(f"No active Elite categories found in elite_history for guild={gid}; falling back to sassy.")
                         category = "sassy"
                 else:
+                    log.debug(f"No elite_history records found for presence rotation in guild={gid}; falling back to sassy.")
                     category = "sassy"
 
             elif category == "games":
@@ -123,6 +124,7 @@ class PresenceCog(commands.Cog):
                         name=Messages.PRESENCE_TOP_GAME.replace("{game}", top_game),
                     )
                 if not activity:
+                    log.debug(f"No top game found for presence rotation in guild={gid}; falling back to sassy.")
                     category = "sassy"
 
             elif category != "sassy":
@@ -143,8 +145,13 @@ class PresenceCog(commands.Cog):
                     activity.name = activity.name[:32] + "..."
                 await self.bot.change_presence(activity=activity)
                 log.debug(f"Presence updated to: {activity.name}")
-        except (asyncpg.PostgresError, discord.HTTPException, OSError, TimeoutError, RuntimeError) as e:
-            log.error(f"Error updating presence rotation: {e}", exc_info=True)
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
+            log.error(
+                f"Error updating presence rotation (category={category}, guild={Config.GUILD_ID}): {e}",
+                exc_info=True,
+            )
 
     @presence_task.error
     async def on_presence_error(self, error: BaseException) -> None:

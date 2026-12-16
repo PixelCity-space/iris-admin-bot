@@ -7,13 +7,23 @@ from typing import Any
 from iris.config.logging import log
 
 
-def require_type(value: Any, expected_type: type, context: str) -> Any:
-    """Validate that a loaded JSON value has the expected Python type."""
-    if not isinstance(value, expected_type):
+def require_type(value: Any, expected_type: type | tuple[type, ...], context: str) -> Any:
+    """Validate that a loaded JSON value has the expected Python type (excluding bool for numeric types)."""
+    types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
+    is_numeric_only = any(t in (int, float) for t in types) and bool not in types
+    if (is_numeric_only and isinstance(value, bool)) or not isinstance(value, expected_type):
+        expected_names = " | ".join(t.__name__ for t in types)
         raise TypeError(
-            f"Expected {expected_type.__name__} for {context}, got {type(value).__name__}"
+            f"Expected {expected_names} for {context}, got {type(value).__name__}"
         )
     return value
+
+
+def require_key(mapping: dict[str, Any], key: str, expected_type: type | tuple[type, ...], context: str) -> Any:
+    """Require key presence in a JSON mapping and enforce its expected Python type."""
+    if key not in mapping:
+        raise KeyError(f"Missing required key {key!r} in {context}")
+    return require_type(mapping[key], expected_type, f"{context}.{key}")
 
 
 def read_config_json(config_dir: str, filename: str) -> Any:
@@ -50,17 +60,18 @@ def persist_elite_role_ids(cfg: Any, updates: dict[str, int]) -> bool:
     """Persist newly created elite role IDs into elites.json and refresh cfg.ELITE_ROLES."""
     if not updates:
         return True
+    elites = require_type(read_config_json(cfg.CONFIG_DIR, "elites.json"), dict, "config/elites.json")
+    for key, role_id in updates.items():
+        if key not in elites or not isinstance(elites[key], dict):
+            raise KeyError(f"Unknown or invalid elite category key {key!r} in config/elites.json")
+        if isinstance(role_id, bool) or not isinstance(role_id, int) or role_id < 0:
+            raise ValueError(f"Invalid role_id {role_id!r} for elite category {key!r}")
+        elites[key]["role_id"] = role_id
     try:
-        elites = require_type(read_config_json(cfg.CONFIG_DIR, "elites.json"), dict, "config/elites.json")
-        for key, role_id in updates.items():
-            if key in elites and isinstance(elites[key], dict):
-                elites[key]["role_id"] = role_id
-            else:
-                log.warning(f"Skipping elite role_id update for unknown/invalid key '{key}' in elites.json.")
         write_config_json(cfg.CONFIG_DIR, "elites.json", elites)
         cfg.ELITE_ROLES = elites
         return True
-    except Exception as e:
+    except OSError as e:
         log.error(f"Error updating elite role IDs in elites.json: {e}", exc_info=True)
         return False
 
@@ -74,22 +85,25 @@ def persist_bot_role_ids(cfg: Any, updates: dict[str, int]) -> bool:
         "stage_2": ("stage_2_id", "STAGE_2_ROLE_ID"),
         "basic_member": ("basic_member_role_id", "BASIC_MEMBER_ROLE_ID"),
     }
+    for key, role_id in updates.items():
+        if key not in field_map:
+            raise KeyError(f"Unknown system role key {key!r} for config/bot.json")
+        if isinstance(role_id, bool) or not isinstance(role_id, int) or role_id < 0:
+            raise ValueError(f"Invalid role_id {role_id!r} for system role {key!r}")
+
+    bot_data = require_type(read_config_json(cfg.CONFIG_DIR, "bot.json"), dict, "config/bot.json")
+    roles = require_type(bot_data.get("roles"), dict, "config/bot.json:roles")
+    pending_attrs: list[tuple[str, int]] = []
+    for key, role_id in updates.items():
+        json_key, attr_name = field_map[key]
+        roles[json_key] = role_id
+        pending_attrs.append((attr_name, role_id))
     try:
-        bot_data = require_type(read_config_json(cfg.CONFIG_DIR, "bot.json"), dict, "config/bot.json")
-        roles = require_type(bot_data.setdefault("roles", {}), dict, "config/bot.json:roles")
-        pending_attrs: list[tuple[str, int]] = []
-        for key, role_id in updates.items():
-            if key in field_map:
-                json_key, attr_name = field_map[key]
-                roles[json_key] = role_id
-                pending_attrs.append((attr_name, role_id))
-            else:
-                log.warning(f"Skipping system role_id update for unknown key '{key}' in bot.json.")
         write_config_json(cfg.CONFIG_DIR, "bot.json", bot_data)
         for attr_name, role_id in pending_attrs:
             setattr(cfg, attr_name, role_id)
         return True
-    except Exception as e:
+    except OSError as e:
         log.error(f"Error updating system role IDs in bot.json: {e}", exc_info=True)
         return False
 

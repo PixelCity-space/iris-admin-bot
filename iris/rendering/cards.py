@@ -22,8 +22,7 @@ def hex_to_rgba(
     default: tuple[int, int, int, int] = (255, 255, 255, 255),
 ) -> tuple[int, int, int, int]:
     if not isinstance(hex_color, str):
-        if hex_color is not None:
-            log.warning(f"Invalid hex color '{hex_color}', falling back to {default}")
+        log.warning(f"Invalid hex color '{hex_color}', falling back to {default}")
         return default
     stripped = hex_color.lstrip("#")
     try:
@@ -164,6 +163,7 @@ _SUB_FONT_CANDIDATES = (
 @lru_cache(maxsize=64)
 def _load_font(font_path: str | None, size: int):
     if font_path is None:
+        log.warning(f"No bundled or system TTF font found; falling back to Pillow bitmap default font (size={size}).")
         return ImageFont.load_default()
     return ImageFont.truetype(font_path, size)
 
@@ -173,7 +173,11 @@ def _measure_text(draw: ImageDraw.ImageDraw, text: str, font, fallback_height: i
         bbox = draw.textbbox((0, 0), text, font=font)
         return bbox[2] - bbox[0], bbox[3] - bbox[1]
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as e:
-        log.warning(f"textbbox measurement failed, falling back to textlength: {type(e).__name__}: {e}")
+        log.warning(
+            f"textbbox measurement failed for len={len(text)} font={font!r}, "
+            f"falling back to textlength: {type(e).__name__}: {e}",
+            exc_info=True,
+        )
         return draw.textlength(text, font=font), fallback_height
 
 
@@ -238,6 +242,11 @@ def _render_welcome_card_sync(
     padding_y = style_config.get("card_padding_y", 15)
     inner_width = width - (padding_x * 2)
     inner_height = height - (padding_y * 2)
+    if width <= 0 or height <= 0 or inner_width <= 0 or inner_height <= 0 or avatar_size <= 0:
+        raise ValueError(
+            f"Invalid welcome card dimensions: width={width}, height={height}, "
+            f"padding=({padding_x}, {padding_y}), avatar_size={avatar_size}"
+        )
 
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
 

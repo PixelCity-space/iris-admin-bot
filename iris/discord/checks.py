@@ -27,8 +27,7 @@ def is_log_channel_or_thread(channel_or_id: Any, log_channel: Any, guild: Any = 
         if channel_or_id == log_cid:
             return True
         if guild is not None:
-            getter = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
-            resolved = getter(channel_or_id) if getter else None
+            resolved = guild.get_channel_or_thread(channel_or_id)
             if resolved is not None:
                 return getattr(resolved, "parent_id", None) == log_cid
         return False
@@ -45,8 +44,7 @@ def is_channel_excluded(channel_or_id: Any, guild: Any = None) -> bool:
         if channel_or_id in Config.EXCLUDED_CHANNELS:
             return True
         if guild is not None:
-            getter = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
-            resolved = getter(channel_or_id) if getter else None
+            resolved = guild.get_channel_or_thread(channel_or_id)
             if resolved is not None:
                 return getattr(resolved, "parent_id", None) in Config.EXCLUDED_CHANNELS
         return False
@@ -76,10 +74,7 @@ async def has_owner_access(bot, user: discord.abc.User, guild: discord.Guild | N
     """Return True only for the server owner or the bot application owner."""
     if guild is not None and user.id == guild.owner_id:
         return True
-    is_owner = getattr(bot, "is_owner", None)
-    if is_owner is not None:
-        return bool(await is_owner(user))
-    return False
+    return bool(await bot.is_owner(user))
 
 
 def is_owner_prefix():

@@ -52,14 +52,19 @@ class AuditLogService:
 
     @staticmethod
     async def send_card(channel, view: LogCardView) -> None:
+        guild_id = getattr(getattr(channel, "guild", None), "id", None)
         try:
             await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
         except discord.Forbidden:
             log.warning(
-                f"Forbidden: Missing send_messages permission in log channel #{getattr(channel, 'name', channel.id)}"
+                f"Forbidden: Missing send_messages permission in log channel #{getattr(channel, 'name', channel.id)} "
+                f"(channel={channel.id}, guild={guild_id})"
             )
         except discord.HTTPException as e:
-            log.error(f"HTTP error sending audit card to channel {channel.id}: {e}", exc_info=True)
+            log.error(
+                f"HTTP error sending audit card to channel {channel.id} (guild={guild_id}): {e}",
+                exc_info=True,
+            )
 
     async def get_audit_log_users_map(
         self,
@@ -96,9 +101,12 @@ class AuditLogService:
                         if target_ids is not None and len(found) == len(target_ids):
                             break
         except discord.Forbidden:
-            log.warning(f"Forbidden: Could not read audit logs for {action_type} in {guild.name}.")
+            log.warning(f"Forbidden: Could not read audit logs for {action_type} in {guild.name} ({guild.id}).")
         except discord.HTTPException as e:
-            log.warning(f"HTTP error reading audit logs for {action_type} in {guild.name}: {e}", exc_info=True)
+            log.warning(
+                f"HTTP error reading audit logs for {action_type} in {guild.name} ({guild.id}): {e}",
+                exc_info=True,
+            )
         return found
 
     async def get_audit_log_user(
@@ -151,8 +159,7 @@ class AuditLogService:
         fallback_message_id: int | None = None,
     ) -> LogCardView:
         uid = archive_msg.get("user_id")
-        username = archive_msg.get("username")
-        user_obj = self.bot.get_user(uid) if (username and uid) else None
+        user_obj = self.bot.get_user(uid) if uid else None
         return build_archived_log_card(
             archive_msg,
             title,

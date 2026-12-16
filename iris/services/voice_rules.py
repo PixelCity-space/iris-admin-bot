@@ -25,8 +25,8 @@ class VoiceRules:
 
     @staticmethod
     def _is_member_deafened(member: discord.Member) -> bool:
-        voice = getattr(member, "voice", None)
-        return bool(voice and (getattr(voice, "self_deaf", False) or getattr(voice, "deaf", False)))
+        voice = member.voice
+        return bool(voice and (voice.self_deaf or voice.deaf))
 
     @classmethod
     def get_channel_human_main_ids(cls, channel) -> set[int]:
@@ -88,8 +88,7 @@ class VoiceRules:
                     return 0, 0, 0, None, False, "Deafened"
             return 0, 0, 0, None, False, "Inactive"
 
-        if member is None or member.voice is None or member.voice.channel is None:
-            return 0, 0, 0, None, False, "Inactive"
+        assert member is not None and member.voice is not None and member.voice.channel is not None
         main_id = Config.get_main_id(member.id)
         ch = member.voice.channel
         human_main_ids = None
@@ -180,8 +179,7 @@ class VoiceRules:
             return False
         if not cls._is_active_member_voice(member):
             return False
-        if member is None or member.voice is None or member.voice.channel is None:
-            return False
+        assert member is not None and member.voice is not None and member.voice.channel is not None
         if getattr(member.voice, "suppress", False):
             return False
         if member.voice.self_mute or member.voice.mute:

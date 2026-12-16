@@ -51,20 +51,27 @@ class AnalyticsCog(commands.Cog):
         try:
             result = await self.service.get_analysis_chart(guild, type, timeframe)
             if result is None:
+                log.debug(
+                    f"/server-analysis returned no data (type={type}, timeframe={timeframe}, "
+                    f"guild={guild_id}, user={interaction.user.id})"
+                )
                 await interaction.followup.send(Messages.LB_EMPTY)
                 return
             png_bytes, fname = result
             await interaction.followup.send(file=discord.File(fp=io.BytesIO(png_bytes), filename=fname))
         except UnknownAnalysisTypeError:
-            log.warning(f"Unknown server-analysis type '{type}' requested in guild {guild_id}.")
+            log.warning(
+                f"Unknown server-analysis type '{type}' requested in guild={guild_id} "
+                f"by user={interaction.user.id}."
+            )
             await interaction.followup.send(
                 get_feedback("ERR_GENERIC", e=f"Unknown analysis type: {type}"),
                 ephemeral=True,
             )
         except Exception as e:
             log.error(
-                f"Error in /server-analysis (type={type}, timeframe={timeframe}, guild={interaction.guild_id}): "
-                f"{e.__class__.__name__}: {e}",
+                f"Error in /server-analysis (type={type}, timeframe={timeframe}, guild={interaction.guild_id}, "
+                f"channel={interaction.channel_id}, user={interaction.user.id}): {e.__class__.__name__}: {e}",
                 exc_info=True,
             )
             await send_interaction_error(

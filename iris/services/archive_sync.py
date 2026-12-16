@@ -113,8 +113,13 @@ class HistoricalArchiveSync:
         if not sync_cfg.get("enabled", False) or not archive_cfg.get("enabled", False):
             return 60.0
 
-        delay = max(1, int(sync_cfg.get("delay_seconds", 10)))
+        raw_delay = sync_cfg.get("delay_seconds", 10)
+        if isinstance(raw_delay, bool) or not isinstance(raw_delay, (int, float)) or raw_delay < 1:
+            raise ValueError(f"logging.archive.historical_sync.delay_seconds must be >= 1, got {raw_delay!r}")
+        delay = float(raw_delay)
         batch = sync_cfg.get("batch_size", 100)
+        if isinstance(batch, bool) or not isinstance(batch, int) or batch < 0:
+            raise ValueError(f"logging.archive.historical_sync.batch_size must be >= 0, got {batch!r}")
         fetch_limit = min(100, batch) if batch > 0 else 100
 
         channel_to_sync = None
@@ -134,7 +139,10 @@ class HistoricalArchiveSync:
                     oldest_msg_id,
                     True,
                 )
-                log.info(f"Historical archive sync COMPLETED for #{channel_to_sync.name}")
+                log.info(
+                    f"Historical archive sync COMPLETED for #{channel_to_sync.name} "
+                    f"(channel={channel_to_sync.id}, guild={channel_to_sync.guild.id})"
+                )
             else:
                 records = [
                     build_archive_record(m, m.guild.id)
@@ -147,14 +155,16 @@ class HistoricalArchiveSync:
                 oldest_id = messages[-1].id
                 await self._save_sync_state(channel_to_sync.guild.id, channel_to_sync.id, oldest_id, False)
                 log.info(
-                    f"Historical archive sync: Saved {len(records)}/{len(messages)} messages from #{channel_to_sync.name}..."
+                    f"Historical archive sync: Saved {len(records)}/{len(messages)} messages from "
+                    f"#{channel_to_sync.name} (channel={channel_to_sync.id}, guild={channel_to_sync.guild.id})..."
                 )
         except discord.Forbidden:
             if channel_to_sync is None:
                 log.warning("Forbidden during historical archive sync channel selection.")
-                return float(delay)
+                return delay
             log.warning(
-                f"Forbidden: Missing read_message_history in #{channel_to_sync.name} ({channel_to_sync.id}); "
+                f"Forbidden: Missing read_message_history in #{channel_to_sync.name} "
+                f"(channel={channel_to_sync.id}, guild={channel_to_sync.guild.id}); "
                 f"marking historical archive sync complete for this channel."
             )
             try:
@@ -166,12 +176,18 @@ class HistoricalArchiveSync:
                 )
             except Exception as state_err:
                 log.error(
-                    f"Failed to save completed sync state after Forbidden for #{channel_to_sync.name} ({channel_to_sync.id}): "
+                    f"Failed to save completed sync state after Forbidden for #{channel_to_sync.name} "
+                    f"(channel={channel_to_sync.id}, guild={channel_to_sync.guild.id}): "
                     f"{type(state_err).__name__}: {state_err}",
                     exc_info=True,
                 )
         except (asyncpg.PostgresError, discord.HTTPException, OSError, TimeoutError, RuntimeError) as e:
             ch_label = getattr(channel_to_sync, "name", "channel_selection")
-            log.error(f"Error during historical sync for {ch_label}: {e}", exc_info=True)
-        return float(delay)
+            ch_id = getattr(channel_to_sync, "id", None)
+            g_id = getattr(getattr(channel_to_sync, "guild", None), "id", None)
+            log.error(
+                f"Error during historical sync for {ch_label} (channel={ch_id}, guild={g_id}): {e}",
+                exc_info=True,
+            )
+        return delay
 

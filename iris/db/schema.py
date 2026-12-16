@@ -1,285 +1,207 @@
-"""PostgreSQL schema initialization for Iris."""
+"""PostgreSQL schema initialization and numbered SQL migration runner."""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from iris.config import log
+
+_MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+_MIGRATION_FILE_RE = re.compile(r"^(\d+)_([A-Za-z0-9_]+)\.sql$")
+_MIGRATION_LOCK_ID = 0x495249530001
 
 
-async def ensure_schema(conn) -> None:
-    """Create all database tables and indexes if they do not already exist."""
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS user_activity (
-            user_id BIGINT,
-            guild_id BIGINT,
-            last_active TIMESTAMP,
-            returned_at TIMESTAMP DEFAULT NULL,
-            message_count INTEGER DEFAULT 0,
-            reaction_count INTEGER DEFAULT 0,
-            voice_minutes REAL DEFAULT 0,
-            qualified_voice_minutes REAL DEFAULT 0,
-            points_total REAL DEFAULT 0,
-            stream_minutes REAL DEFAULT 0,
-            joined_at TIMESTAMP,
-            media_count INTEGER DEFAULT 0,
-            spotify_minutes REAL DEFAULT 0,
-            PRIMARY KEY (user_id, guild_id)
-        )
-    """)
+@dataclass(frozen=True)
+class Migration:
+    """Represents a single versioned SQL migration file."""
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS daily_stats (
-            user_id BIGINT,
-            guild_id BIGINT,
-            channel_id BIGINT DEFAULT 0,
-            date DATE,
-            messages INTEGER DEFAULT 0,
-            reactions INTEGER DEFAULT 0,
-            voice_minutes REAL DEFAULT 0,
-            points REAL DEFAULT 0,
-            stream_minutes REAL DEFAULT 0,
-            game_minutes REAL DEFAULT 0,
-            media_count INTEGER DEFAULT 0,
-            spotify_minutes REAL DEFAULT 0,
-            PRIMARY KEY (user_id, guild_id, channel_id, date)
-        )
-    """)
+    version: int
+    name: str
+    path: Path
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS daily_game_stats (
-            user_id BIGINT,
-            guild_id BIGINT,
-            game_name TEXT,
-            date DATE,
-            minutes REAL DEFAULT 0,
-            PRIMARY KEY (user_id, guild_id, game_name, date)
-        )
-    """)
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS role_history (
-            id SERIAL PRIMARY KEY,
-            user_id BIGINT,
-            guild_id BIGINT,
-            role_name TEXT,
-            action TEXT,
-            timestamp TIMESTAMP
-        )
-    """)
+def load_migrations(migrations_dir: Path | None = None) -> list[Migration]:
+    """Discover and validate numbered `.sql` migration files sorted by version."""
+    target_dir = migrations_dir or _MIGRATIONS_DIR
+    if not target_dir.is_dir():
+        raise FileNotFoundError(f"Database migrations directory not found: {target_dir}")
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS game_activity (
-            user_id BIGINT,
-            guild_id BIGINT,
-            role_name TEXT,
-            last_played TIMESTAMP,
-            total_minutes REAL DEFAULT 0,
-            bot_assigned INTEGER DEFAULT 0,
-            PRIMARY KEY (user_id, guild_id, role_name)
-        )
-    """)
+    migrations: list[Migration] = []
+    seen_versions: dict[int, str] = {}
+    for entry in sorted(target_dir.iterdir(), key=lambda p: p.name):
+        if not entry.is_file() or entry.suffix.lower() != ".sql":
+            continue
+        match = _MIGRATION_FILE_RE.fullmatch(entry.name)
+        if not match:
+            raise ValueError(
+                f"Invalid migration filename {entry.name!r} in {target_dir}; expected NNN_description.sql"
+            )
+        version = int(match.group(1))
+        if version < 1:
+            raise ValueError(f"Migration version must be >= 1 in {entry.name!r}")
+        if version in seen_versions:
+            raise ValueError(
+                f"Duplicate migration version {version}: {seen_versions[version]!r} and {entry.name!r}"
+            )
+        seen_versions[version] = entry.name
+        migrations.append(Migration(version=version, name=entry.name, path=entry))
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS voice_sessions (
-            id SERIAL PRIMARY KEY,
-            user_id BIGINT,
-            guild_id BIGINT,
-            channel_id BIGINT,
-            start_time TIMESTAMP,
-            end_time TIMESTAMP,
-            duration_minutes REAL,
-            stream_detail TEXT,
-            is_streaming BOOLEAN DEFAULT FALSE
-        )
-    """)
+    if not migrations:
+        raise RuntimeError(f"No SQL migration files found in {target_dir}")
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS reaction_history (
-            id SERIAL PRIMARY KEY,
-            user_id BIGINT,
-            target_user_id BIGINT,
-            guild_id BIGINT,
-            channel_id BIGINT,
-            message_id BIGINT,
-            emoji TEXT,
-            timestamp TIMESTAMP
-        )
-    """)
+    migrations.sort(key=lambda m: m.version)
+    return migrations
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS membership_history (
-            id SERIAL PRIMARY KEY,
-            user_id BIGINT,
-            guild_id BIGINT,
-            action TEXT,
-            timestamp TIMESTAMP
-        )
-    """)
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS active_voice_sessions (
-            user_id BIGINT,
-            guild_id BIGINT,
-            channel_id BIGINT,
-            joined_at TIMESTAMP,
-            multiplier REAL,
-            is_streaming INTEGER DEFAULT 0,
-            stream_name TEXT,
-            is_qualified INTEGER DEFAULT 0,
-            PRIMARY KEY (user_id, guild_id)
-        )
-    """)
+def split_sql_statements(sql: str) -> list[str]:
+    """Split a PostgreSQL script into executable statements, stripping outside-quote comments."""
+    statements: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(sql)
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS active_game_sessions (
-            user_id BIGINT,
-            guild_id BIGINT,
-            game_name TEXT,
-            started_at TIMESTAMP,
-            PRIMARY KEY (user_id, guild_id, game_name)
-        )
-    """)
+    while i < n:
+        ch = sql[i]
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS elite_history (
-            id SERIAL PRIMARY KEY,
-            user_id BIGINT,
-            guild_id BIGINT,
-            category TEXT,
-            win_date DATE
-        )
-    """)
+        # Single-line `-- ...` comment
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            newline_idx = sql.find("\n", i + 2)
+            i = n if newline_idx == -1 else newline_idx + 1
+            if buf and not buf[-1].isspace():
+                buf.append("\n")
+            continue
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS elite_role_state (
-            guild_id BIGINT,
-            category_key TEXT,
-            role_id BIGINT,
-            PRIMARY KEY (guild_id, category_key)
-        )
-    """)
+        # Block `/* ... */` comment (PostgreSQL supports nesting)
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if sql[i] == "/" and i + 1 < n and sql[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif sql[i] == "*" and i + 1 < n and sql[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth > 0:
+                raise ValueError("Unterminated block comment in SQL migration")
+            if buf and not buf[-1].isspace():
+                buf.append(" ")
+            continue
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS elite_runs (
-            guild_id BIGINT PRIMARY KEY,
-            last_run_date DATE
-        )
-    """)
+        # Single-quoted string literal (`''` escapes)
+        if ch == "'":
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            else:
+                raise ValueError("Unterminated single-quoted string in SQL migration")
+            buf.append(sql[start:i])
+            continue
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS voice_overlaps (
-            user_id1 BIGINT,
-            user_id2 BIGINT,
-            guild_id BIGINT,
-            date DATE,
-            overlap_minutes REAL DEFAULT 0,
-            PRIMARY KEY (user_id1, user_id2, guild_id, date)
-        )
-    """)
+        # Double-quoted identifier (`""` escapes)
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == '"':
+                    if i + 1 < n and sql[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            else:
+                raise ValueError("Unterminated double-quoted identifier in SQL migration")
+            buf.append(sql[start:i])
+            continue
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS reaction_role_messages (
-            guild_id BIGINT,
-            identifier TEXT,
-            channel_id BIGINT,
-            message_id BIGINT,
-            PRIMARY KEY (guild_id, identifier)
-        )
-    """)
+        # PostgreSQL dollar-quoted block (`$$...$$` or `$tag$...$tag$`)
+        if ch == "$":
+            tag_match = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
+            if tag_match:
+                tag = tag_match.group(0)
+                end_idx = sql.find(tag, i + len(tag))
+                if end_idx == -1:
+                    raise ValueError(f"Unterminated dollar-quoted block {tag} in SQL migration")
+                end_pos = end_idx + len(tag)
+                buf.append(sql[i:end_pos])
+                i = end_pos
+                continue
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS messages (
-            message_id BIGINT PRIMARY KEY,
-            guild_id BIGINT,
-            channel_id BIGINT,
-            user_id BIGINT,
-            username TEXT,
-            content TEXT,
-            attachments TEXT,
-            timestamp TIMESTAMP,
-            is_bot BOOLEAN DEFAULT FALSE
-        )
-    """)
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp)")
+        if ch == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                statements.append(stmt)
+            buf.clear()
+            i += 1
+            continue
 
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS channel_sync_state (
-            guild_id BIGINT,
-            channel_id BIGINT,
-            oldest_message_id BIGINT,
-            is_completed BOOLEAN DEFAULT FALSE,
-            PRIMARY KEY (guild_id, channel_id)
-        )
-    """)
+        buf.append(ch)
+        i += 1
 
-    # Performance indexes covering guild-scoped analytics, leaderboards, exports, and inactivity checks.
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_user_activity_guild_points_cov
-        ON user_activity(guild_id, points_total DESC)
-        INCLUDE (user_id)
-    """)
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_guild_last_active ON user_activity(guild_id, last_active)")
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_returned ON user_activity(guild_id) WHERE returned_at IS NOT NULL")
-    await conn.execute("DROP INDEX IF EXISTS idx_daily_stats_guild_date_cov")
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_daily_stats_guild_date_cov2
-        ON daily_stats(guild_id, date)
-        INCLUDE (user_id, channel_id, points, messages, reactions, voice_minutes, stream_minutes, media_count, spotify_minutes)
-    """)
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_daily_stats_guild_channel_msg
-        ON daily_stats(guild_id, channel_id)
-        INCLUDE (messages)
-        WHERE channel_id <> 0
-    """)
-    await conn.execute("DROP INDEX IF EXISTS idx_daily_stats_user_guild_date_cov")
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_daily_stats_user_guild_date_cov2
-        ON daily_stats(user_id, guild_id, date)
-        INCLUDE (channel_id, messages, reactions, points, voice_minutes, stream_minutes, game_minutes, media_count, spotify_minutes)
-    """)
-    await conn.execute("DROP INDEX IF EXISTS idx_daily_game_stats_guild_date")
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_daily_game_stats_guild_date_cov
-        ON daily_game_stats(guild_id, date)
-        INCLUDE (user_id, game_name, minutes)
-    """)
-    await conn.execute("DROP INDEX IF EXISTS idx_daily_game_stats_user_guild_date")
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_daily_game_stats_user_guild_date_cov
-        ON daily_game_stats(user_id, guild_id, date)
-        INCLUDE (game_name, minutes)
-    """)
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_voice_sessions_guild_start_cov
-        ON voice_sessions(guild_id, start_time)
-        INCLUDE (channel_id, duration_minutes, user_id)
-    """)
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_voice_sessions_guild_user_cov
-        ON voice_sessions(guild_id, user_id)
-        INCLUDE (duration_minutes)
-    """)
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_sessions_guild_streaming ON voice_sessions(guild_id, start_time DESC) WHERE is_streaming = TRUE")
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_overlaps_user_guild_date ON voice_overlaps(user_id1, guild_id, date)")
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_reaction_history_user_guild_ts_cov
-        ON reaction_history(user_id, guild_id, timestamp)
-        INCLUDE (emoji, target_user_id)
-    """)
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_membership_history_guild_ts ON membership_history(guild_id, timestamp DESC)")
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_role_history_guild_ts ON role_history(guild_id, timestamp DESC)")
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_elite_history_guild_date ON elite_history(guild_id, win_date DESC)")
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_elite_history_guild_user
-        ON elite_history(guild_id, user_id)
-        INCLUDE (category)
-    """)
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_game_activity_guild_role_cov
-        ON game_activity(guild_id, role_name)
-        INCLUDE (user_id, total_minutes, last_played)
-    """)
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_game_activity_inactive ON game_activity(guild_id, last_played) WHERE bot_assigned = 1")
-    await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_messages_guild_ts_cov
-        ON messages(guild_id, timestamp)
-        INCLUDE (channel_id)
-    """)
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_guild_channel_ts ON messages(guild_id, channel_id, timestamp)")
+    trailing = "".join(buf).strip()
+    if trailing:
+        statements.append(trailing)
+    return statements
 
+
+async def ensure_schema(conn, migrations_dir: Path | None = None) -> list[int]:
+    """Apply all pending numbered SQL migrations inside per-migration transactions."""
+    migrations = load_migrations(migrations_dir)
+    await conn.execute("SELECT pg_advisory_lock($1)", _MIGRATION_LOCK_ID)
+    try:
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
+        applied: dict[int, str] = {int(r["version"]): str(r["name"]) for r in rows}
+
+        newly_applied: list[int] = []
+        for mig in migrations:
+            recorded_name = applied.get(mig.version)
+            if recorded_name is not None:
+                if recorded_name != mig.name:
+                    raise RuntimeError(
+                        f"Migration version {mig.version} mismatch: database recorded {recorded_name!r}, "
+                        f"found {mig.name!r}"
+                    )
+                continue
+
+            statements = split_sql_statements(mig.path.read_text(encoding="utf-8"))
+            async with conn.transaction():
+                for idx, stmt in enumerate(statements, start=1):
+                    try:
+                        await conn.execute(stmt)
+                    except Exception as e:
+                        log.error(
+                            f"Migration {mig.name} failed at statement #{idx}: {type(e).__name__}: {e}",
+                            exc_info=True,
+                        )
+                        raise
+                await conn.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES ($1, $2)",
+                    mig.version,
+                    mig.name,
+                )
+            log.info(f"Applied database migration {mig.name} (version {mig.version}).")
+            newly_applied.append(mig.version)
+
+        return newly_applied
+    finally:
+        try:
+            await conn.execute("SELECT pg_advisory_unlock($1)", _MIGRATION_LOCK_ID)
+        except Exception as e:
+            log.warning(f"Failed to release migration advisory lock: {type(e).__name__}: {e}")

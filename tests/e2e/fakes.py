@@ -509,6 +509,7 @@ class FakeInteraction:
         self.type = interaction_type
         self.data = data or {}
         self.command: Any = None
+        self.message: Any = None
         self.response = FakeResponse(self)
         self.followup = FakeFollowup(self)
         self.deferred = False

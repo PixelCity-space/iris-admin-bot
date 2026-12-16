@@ -6,7 +6,7 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, log
-from iris.discord.base import TRANSIENT_TASK_ERRORS, log_task_error
+from iris.discord.base import NON_TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error
 from iris.discord.checks import is_loggable_author_id, is_loggable_user, is_tracked_guild
 from iris.services.archive import ArchiveService
 from iris.services.archive_sync import HistoricalArchiveSync
@@ -55,6 +55,8 @@ class ArchiveCog(commands.Cog):
         try:
             if self.archive.has_pending:
                 await self.flush_pending_messages()
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
         except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in flush_archive_loop: {e}", exc_info=True)
 
@@ -66,6 +68,7 @@ class ArchiveCog(commands.Cog):
     async def prune_archive_loop(self):
         archive_cfg = Config.LOGGING.get("archive", {})
         if not archive_cfg.get("enabled", False):
+            log.debug("prune_archive_loop skipped: message archive is disabled in config.")
             return
 
         retention = archive_cfg.get("retention_days", 30)
@@ -73,6 +76,8 @@ class ArchiveCog(commands.Cog):
             count = await self.db.archive.prune_database(retention if retention > 0 else None)
             if count > 0:
                 log.info(f"Message archive pruned {count} old messages.")
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
         except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in prune_archive_loop: {e}", exc_info=True)
 
@@ -123,16 +128,11 @@ class ArchiveCog(commands.Cog):
         if not Config.LOGGING.get("archive", {}).get("enabled", False):
             return
         guild_id = getattr(payload, "guild_id", None)
-        if guild_id is not None:
-            if not is_tracked_guild(guild_id):
-                return
-        else:
-            if getattr(payload, "guild_id", "MISSING") is None:
-                return
+        if guild_id is None:
             ch = self.bot.get_channel(getattr(payload, "channel_id", 0))
-            ch_guild_id = getattr(getattr(ch, "guild", None), "id", None)
-            if ch_guild_id is not None and not is_tracked_guild(ch_guild_id):
-                return
+            guild_id = getattr(getattr(ch, "guild", None), "id", None)
+        if not guild_id or not is_tracked_guild(guild_id):
+            return
         after_content = payload.data.get("content")
         if after_content is None:
             return
@@ -140,21 +140,29 @@ class ArchiveCog(commands.Cog):
         cached_msg = payload.cached_message
         if cached_msg is not None:
             if not cached_msg.guild or not is_loggable_user(self.bot.user, cached_msg.author, True):
-                log.debug(f"Skipped archive edit for cached msg {payload.message_id}: author excluded by log policy.")
+                log.debug(f"Skipped archive edit for cached msg {payload.message_id} (guild={guild_id}): author excluded by log policy.")
                 return
         else:
             author_data = payload.data.get("author", {})
             if not is_loggable_author_id(
                 self.bot.user, author_data.get("id"), bool(author_data.get("bot")), is_guild=True
             ):
-                log.debug(f"Skipped archive edit for uncached msg {payload.message_id}: author excluded by log policy.")
+                log.debug(f"Skipped archive edit for uncached msg {payload.message_id} (guild={guild_id}): author excluded by log policy.")
                 return
 
-        await self.archive.handle_message_edit(
-            payload.message_id,
-            after_content,
-            allow_update=lambda m: is_loggable_author_id(self.bot.user, m["user_id"], m["is_bot"], is_guild=True),
-        )
+        try:
+            await self.archive.handle_message_edit(
+                payload.message_id,
+                after_content,
+                allow_update=lambda m: is_loggable_author_id(self.bot.user, m["user_id"], m["is_bot"], is_guild=True),
+            )
+        except Exception as e:
+            log.error(
+                f"Error handling archived message edit (guild={guild_id}, "
+                f"channel={getattr(payload, 'channel_id', None)}, msg={payload.message_id}): "
+                f"{type(e).__name__}: {e}",
+                exc_info=True,
+            )
 
 
 async def setup(bot):

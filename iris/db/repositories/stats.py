@@ -3,7 +3,7 @@
 import datetime
 from typing import Any
 
-from iris.db.base import BaseRepository
+from iris.db.base import BaseRepository, require_positive_int
 from iris.utils import to_naive_utc, utc_now, utc_today
 
 
@@ -52,6 +52,8 @@ class StatsRepository(BaseRepository):
         include_rank: bool = True,
     ) -> dict[str, Any] | None:
         """Fetch all data needed for /me on a single pooled connection without duplicate daily_stats scans."""
+        social_days = require_positive_int(social_days, "social_days")
+        chart_days = require_positive_int(chart_days, "chart_days")
         excluded = list(excluded_user_ids or [])
         today = utc_today()
         window_days = max(social_days, chart_days)

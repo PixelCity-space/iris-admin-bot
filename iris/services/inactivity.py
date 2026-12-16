@@ -38,7 +38,7 @@ class InactivityService:
         stage2_role = member.guild.get_role(Config.STAGE_2_ROLE_ID)
         if not stage1_role and not stage2_role:
             log.debug(
-                f"Stage role sync skipped in {member.guild.name}: neither Stage 1 ({Config.STAGE_1_ROLE_ID}) "
+                f"Stage role sync skipped in {member.guild.name} ({member.guild.id}): neither Stage 1 ({Config.STAGE_1_ROLE_ID}) "
                 f"nor Stage 2 ({Config.STAGE_2_ROLE_ID}) role found."
             )
             return
@@ -71,7 +71,7 @@ class InactivityService:
             elif stage2_role and stage2_role in m.roles:
                 if returned_at is None:
                     log.debug(
-                        f"Stage 2 role present for main={main_id} in {member.guild.name}, "
+                        f"Stage 2 role present for main={main_id} in {member.guild.name} ({member.guild.id}), "
                         f"but returned_at is None; skipping grace check."
                     )
                 else:
@@ -82,12 +82,12 @@ class InactivityService:
                             return False, True
                     elif secs < 60:
                         log.debug(
-                            f"Stage 2 grace kept for main={main_id} in {member.guild.name}: "
+                            f"Stage 2 grace kept for main={main_id} in {member.guild.name} ({member.guild.id}): "
                             f"{secs:.1f}s elapsed (< 60s buffer)."
                         )
                     else:
                         log.debug(
-                            f"Stage 2 grace expired for main={main_id} in {member.guild.name} "
+                            f"Stage 2 grace expired for main={main_id} in {member.guild.name} ({member.guild.id}) "
                             f"({secs / 86400:.1f}d > {Config.STAGE_2_GRACE_DAYS}d); awaiting scheduled sweep."
                         )
             return False, False
@@ -102,11 +102,17 @@ class InactivityService:
         if set_returned_now:
             await self.db.activity.set_returned_at(main_id, member.guild.id, now)
             self._cache_stage2_returned_at(cache_key, now)
-            log.info(f"Inactivity transition: main={main_id} moved Stage 1 -> Stage 2 in {member.guild.name}.")
+            log.info(
+                f"Inactivity transition: main={main_id} moved Stage 1 -> Stage 2 "
+                f"in {member.guild.name} ({member.guild.id})."
+            )
         elif cleared_returned:
             await self.db.activity.set_returned_at(main_id, member.guild.id, None)
             self._stage2_returned_at.pop(cache_key, None)
-            log.info(f"Inactivity transition: main={main_id} cleared Stage 2 grace in {member.guild.name}.")
+            log.info(
+                f"Inactivity transition: main={main_id} cleared Stage 2 grace "
+                f"in {member.guild.name} ({member.guild.id})."
+            )
 
     async def check_basic_member_award(
         self,
@@ -135,22 +141,26 @@ class InactivityService:
             if role not in m.roles and not any(r.id in excluded_set for r in m.roles)
         ]
         if not eligible:
-            log.debug(f"Basic member check skipped for main={main_id} in {member.guild.name}: already has role or excluded.")
+            log.debug(
+                f"Basic member check skipped for main={main_id} in {member.guild.name} ({member.guild.id}): "
+                f"already has role or excluded."
+            )
             return
 
         if qualified_minutes is None:
             current_data = await self.db.activity.get_user_data(main_id, member.guild.id)
             if not current_data:
                 log.debug(
-                    f"Basic member check skipped for main={main_id} in {member.guild.name}: no user_activity row found."
+                    f"Basic member check skipped for main={main_id} in {member.guild.name} ({member.guild.id}): "
+                    f"no user_activity row found."
                 )
                 return
-            qual_mins = current_data.get("qualified_voice_minutes", 0)
+            qual_mins = current_data["qualified_voice_minutes"]
         else:
             qual_mins = qualified_minutes
         if qual_mins < Config.BASIC_MEMBER_THRESHOLD_MINS:
             log.debug(
-                f"Basic member threshold not met for main={main_id} in {member.guild.name}: "
+                f"Basic member threshold not met for main={main_id} in {member.guild.name} ({member.guild.id}): "
                 f"{qual_mins:.1f}/{Config.BASIC_MEMBER_THRESHOLD_MINS} mins."
             )
             return
@@ -158,13 +168,17 @@ class InactivityService:
         if len(eligible) == 1:
             m = eligible[0]
             if await safe_edit_member_roles(m, add=(role,), role_label="Basic Member role"):
-                log.info(f"Awarded Basic Member role to {m.display_name} ({m.id}) - Qualified: {int(qual_mins)} mins")
+                log.info(
+                    f"Awarded Basic Member role to {m.display_name} ({m.id}, main={main_id}) "
+                    f"in {member.guild.name} ({member.guild.id}) - Qualified: {int(qual_mins)} mins"
+                )
                 await self.db.history.log_role(main_id, member.guild.id, role.name, action="ADDED")
         else:
             async def _award_one(target: discord.Member) -> bool:
                 if await safe_edit_member_roles(target, add=(role,), role_label="Basic Member role"):
                     log.info(
-                        f"Awarded Basic Member role to {target.display_name} ({target.id}) - Qualified: {int(qual_mins)} mins"
+                        f"Awarded Basic Member role to {target.display_name} ({target.id}, main={main_id}) "
+                        f"in {member.guild.name} ({member.guild.id}) - Qualified: {int(qual_mins)} mins"
                     )
                     return True
                 return False
@@ -175,10 +189,11 @@ class InactivityService:
                 await self.db.history.log_roles_batch([(main_id, member.guild.id, role.name, "ADDED")] * added_count)
 
     async def run_inactivity_check(self, guilds) -> None:
-        tracker = getattr(self.bot, "activity_tracker", None)
-        buf = getattr(tracker, "buffer", None) if tracker is not None else None
-        if buf is not None and buf.has_pending:
-            await buf.flush()
+        buf = self.bot.activity_tracker.buffer
+        if buf.has_pending:
+            flushed = await buf.flush()
+            if not flushed:
+                raise RuntimeError("Aborting inactivity check: failed to flush pending activity buffer")
         now = utc_now()
         for guild in guilds:
             await self._run_guild_inactivity_check(guild, now)
@@ -197,7 +212,7 @@ class InactivityService:
 
         active_main_ids = list({Config.get_main_id(m.id) for m in guild.members if not m.bot})
         if not active_main_ids:
-            log.debug(f"Inactivity check skipped for {guild.name}: no non-bot members cached.")
+            log.debug(f"Inactivity check skipped for {guild.name} ({guild.id}): no non-bot members cached.")
             return
         data = await self.db.activity.get_inactive_users(
             guild.id, Config.STAGE_1_DAYS, user_ids=active_main_ids
@@ -210,7 +225,7 @@ class InactivityService:
         member_ops: list[tuple[int, dict, discord.Member]] = []
         for uid, d in data.items():
             if Config.get_main_id(uid) != uid:
-                log.debug(f"Inactivity check skipped alt user_activity row uid={uid} in {guild.name}.")
+                log.debug(f"Inactivity check skipped alt user_activity row uid={uid} in {guild.name} ({guild.id}).")
                 continue
             for m in get_linked_accounts(guild, uid):
                 member_ops.append((uid, d, m))
@@ -230,7 +245,7 @@ class InactivityService:
                             uids_to_clear.add(uid)
                             self._stage2_returned_at.pop((guild.id, uid), None)
                             log.info(
-                                f"Inactivity check: Assigned Stage 1 role '{r1.name}' to {m.display_name} ({inactive_days}d inactive) in {guild.name}."
+                                f"Inactivity check: Assigned Stage 1 role '{r1.name}' to {m.display_name} ({m.id}, {inactive_days}d inactive) in {guild.name} ({guild.id})."
                             )
                         else:
                             failed_clear_uids.add(uid)
@@ -241,7 +256,7 @@ class InactivityService:
                             if await safe_edit_member_roles(m, remove=(r2,), role_label="Stage 2 role"):
                                 stage2_expired += 1
                                 log.info(
-                                    f"Inactivity check: Removed leftover Stage 2 role '{r2.name}' from Stage 1 member {m.display_name} in {guild.name}."
+                                    f"Inactivity check: Removed leftover Stage 2 role '{r2.name}' from Stage 1 member {m.display_name} ({m.id}) in {guild.name} ({guild.id})."
                                 )
                             else:
                                 failed_clear_uids.add(uid)
@@ -259,7 +274,7 @@ class InactivityService:
                         if removed:
                             stage2_expired += 1
                             log.info(
-                                f"Inactivity check: Removed expired Stage 2 role '{r2.name}' from {m.display_name} in {guild.name}."
+                                f"Inactivity check: Removed expired Stage 2 role '{r2.name}' from {m.display_name} ({m.id}) in {guild.name} ({guild.id})."
                             )
                         if pace_delay:
                             await asyncio.sleep(pace_delay)
@@ -276,8 +291,10 @@ class InactivityService:
             await self.db.activity.clear_returned_at_batch(guild.id, list(uids_to_clear))
         if stage1_assigned or stage2_expired or uids_to_clear:
             log.info(
-                f"Inactivity check complete for {guild.name}: candidates={len(data)}, "
+                f"Inactivity check complete for {guild.name} ({guild.id}): candidates={len(data)}, "
                 f"stage1_assigned={stage1_assigned}, stage2_expired={stage2_expired}, cleared_grace={len(uids_to_clear)}."
             )
         else:
-            log.debug(f"Inactivity check complete for {guild.name}: candidates={len(data)}, no role changes.")
+            log.debug(
+                f"Inactivity check complete for {guild.name} ({guild.id}): candidates={len(data)}, no role changes."
+            )

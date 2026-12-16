@@ -3,7 +3,7 @@
 import datetime
 
 from iris.config import Config
-from iris.db.base import BaseRepository
+from iris.db.base import BaseRepository, require_positive_int
 from iris.utils import to_naive_utc, utc_now, utc_today
 
 
@@ -320,6 +320,7 @@ class ActivityRepository(BaseRepository):
         days: int,
         user_ids: list[int] | None = None,
     ) -> dict[int, dict]:
+        days = require_positive_int(days, "days")
         if user_ids is not None and not user_ids:
             return {}
         cutoff = to_naive_utc(utc_now() - datetime.timedelta(days=days))

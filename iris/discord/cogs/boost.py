@@ -1,5 +1,4 @@
 import time
-from typing import cast
 
 import discord
 from discord.ext import commands
@@ -42,15 +41,16 @@ class BoostCog(commands.Cog):
         author = message.author
         if isinstance(author, discord.Member):
             return author
-        if getattr(author, "guild", None) == guild and hasattr(author, "roles"):
-            return cast(discord.Member, author)
         member = guild.get_member(author.id)
         if member is not None:
             return member
         try:
             return await guild.fetch_member(author.id)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
-            log.warning(f"Could not resolve boost message author {author.id} in {guild.name}: {e}")
+            log.warning(
+                f"Could not resolve boost message author {author.id} in {guild.name} ({guild.id}) "
+                f"(msg={message.id}): {e}"
+            )
             return None
 
     @commands.Cog.listener()
@@ -76,13 +76,19 @@ class BoostCog(commands.Cog):
 
     async def handle_boost(self, member: discord.Member):
         if not Config.BOOST.get("enabled", False):
-            log.debug(f"Boost notification skipped for {member.id} in {member.guild.name}: boost notifications disabled.")
+            log.debug(
+                f"Boost notification skipped for {member.id} in {member.guild.name} ({member.guild.id}): "
+                f"boost notifications disabled."
+            )
             return
         session = getattr(self.bot, "http_session", None)
         try:
             await NotificationService.send_notification(member, Config.BOOST, session=session)
         except Exception as e:
-            log.error(f"Error handling boost notification for {member.id} in {member.guild.name}: {e}", exc_info=True)
+            log.error(
+                f"Error handling boost notification for {member.id} in {member.guild.name} ({member.guild.id}): {e}",
+                exc_info=True,
+            )
 
 
 async def setup(bot):

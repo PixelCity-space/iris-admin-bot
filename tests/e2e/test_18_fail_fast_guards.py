@@ -199,17 +199,15 @@ async def test_silent_config_skips_emit_deduped_warnings(e2e_env, monkeypatch, c
     assert any("MissingEmoji" in r.message for r in caplog.records)
 
 
-def test_configure_log_level_valid_and_invalid_fallback(caplog):
+def test_configure_log_level_valid_and_invalid_raises():
     orig_level = activity_log.level
     try:
         assert configure_log_level("debug") == logging.DEBUG
         assert activity_log.level == logging.DEBUG
 
-        caplog.clear()
-        with caplog.at_level(logging.WARNING, logger="ActivityBot"):
-            assert configure_log_level("NOPE") == logging.INFO
-            assert activity_log.level == logging.INFO
-        assert any("Invalid LOG_LEVEL" in r.message for r in caplog.records)
+        with pytest.raises(ValueError, match="Invalid LOG_LEVEL"):
+            configure_log_level("NOPE")
+        assert activity_log.level == logging.DEBUG
     finally:
         activity_log.setLevel(orig_level)
 
@@ -475,6 +473,9 @@ async def test_unknown_component_actions_log_and_reply_safely(e2e_env, caplog):
     elites_cog = ElitesCog(bot)
 
     inter_stats = FakeInteraction(
+        guild, alice, interaction_type=discord.InteractionType.component, data={"custom_id": "top:alltime:bad_action"}
+    )
+    inter_stats_legacy = FakeInteraction(
         guild, alice, interaction_type=discord.InteractionType.component, data={"custom_id": "top:bad_action"}
     )
     inter_elites = FakeInteraction(
@@ -483,11 +484,14 @@ async def test_unknown_component_actions_log_and_reply_safely(e2e_env, caplog):
 
     with caplog.at_level(logging.WARNING, logger="ActivityBot"):
         await stats_cog.on_interaction(inter_stats)
+        await stats_cog.on_interaction(inter_stats_legacy)
         await elites_cog.on_interaction(inter_elites)
 
     assert len(inter_stats.replies) == 1 and inter_stats.replies[0]["ephemeral"] is True
+    assert len(inter_stats_legacy.replies) == 1 and inter_stats_legacy.replies[0]["ephemeral"] is True
     assert len(inter_elites.replies) == 1 and inter_elites.replies[0]["ephemeral"] is True
     assert any("Unknown stats component action 'bad_action'" in r.message for r in caplog.records)
+    assert any("Malformed stats component custom_id 'top:bad_action'" in r.message for r in caplog.records)
     assert any("Unknown elites tab 'bad_tab'" in r.message for r in caplog.records)
 
 

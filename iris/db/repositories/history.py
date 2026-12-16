@@ -1,6 +1,6 @@
 """Repository for membership join/leave and role assignment history logs."""
 
-from iris.db.base import BaseRepository
+from iris.db.base import BaseRepository, require_positive_int
 from iris.utils import to_naive_utc, utc_now
 
 
@@ -16,6 +16,7 @@ class HistoryRepository(BaseRepository):
             """, user_id, guild_id, action, ts)
 
     async def get_membership_logs(self, guild_id: int, limit: int = 300):
+        limit = require_positive_int(limit, "limit")
         async with self.pool.acquire() as conn:
             return await conn.fetch("""
                 SELECT user_id, action, timestamp FROM membership_history
@@ -43,6 +44,7 @@ class HistoryRepository(BaseRepository):
             """, params)
 
     async def get_role_history(self, guild_id: int, limit: int = 300):
+        limit = require_positive_int(limit, "limit")
         async with self.pool.acquire() as conn:
             return await conn.fetch("""
                 SELECT user_id, role_name, action, timestamp FROM role_history

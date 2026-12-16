@@ -66,8 +66,12 @@ class NotificationService:
                 content=cls._fallback_greeting(config, member, boost_count, boost_tier, member_count),
                 allowed_mentions=cls._allowed_mentions(member),
             )
-        except Exception as fb_err:
-            log.error(f"Failed to send fallback greeting in {channel.id}: {fb_err}", exc_info=True)
+        except (discord.HTTPException, OSError) as fb_err:
+            log.error(
+                f"Failed to send fallback greeting for member={member.id} in guild={member.guild.id} "
+                f"channel={getattr(channel, 'id', channel)}: {type(fb_err).__name__}: {fb_err}",
+                exc_info=True,
+            )
 
     @staticmethod
     def _fallback_greeting(
@@ -89,7 +93,7 @@ class NotificationService:
         session: aiohttp.ClientSession | None = None,
     ) -> None:
         if not config or not config.get("enabled", False):
-            log.debug(f"Notification skipped for {member.id} in {member.guild.name}: disabled in config.")
+            log.debug(f"Notification skipped for {member.id} in {member.guild.name} ({member.guild.id}): disabled in config.")
             return
 
         channel_id = config.get("channel_id")
@@ -99,12 +103,12 @@ class NotificationService:
 
         channel = member.guild.get_channel(channel_id)
         if not channel:
-            log.warning(f"Notification channel {channel_id} not found in {member.guild.name}")
+            log.warning(f"Notification channel {channel_id} not found in {member.guild.name} ({member.guild.id}).")
             return
 
         mode = mode_override or config.get("mode", "image")
         boost_count = member.guild.premium_subscription_count or 0
-        boost_tier = getattr(member.guild, "premium_tier", 0) or 0
+        boost_tier = member.guild.premium_tier or 0
         member_count = sum(1 for m in member.guild.members if not m.bot)
 
         if mode == "image":
@@ -130,7 +134,11 @@ class NotificationService:
         try:
             greeting = cls._fmt(config.get("greeting", ""), member, boost_count, boost_tier, member_count)
             raw_images = config.get("images", [])
-            bg_urls = [raw_images] if isinstance(raw_images, str) else list(raw_images or [])
+            if raw_images is None:
+                raw_images = []
+            if not isinstance(raw_images, list):
+                raise TypeError(f"notification 'images' must be a list of strings, got {type(raw_images).__name__}")
+            bg_urls = list(raw_images)
 
             main_text = cls._fmt(config.get("card_main_text", "{user.name}"), member, boost_count, boost_tier, member_count)
             sub_text = cls._fmt(config.get("card_sub_text", ""), member, boost_count, boost_tier, member_count)
@@ -151,7 +159,10 @@ class NotificationService:
                 file=file,
                 allowed_mentions=cls._allowed_mentions(member),
             )
-            log.info(f"Sent image notification for {member.display_name} ({member.id}) to #{getattr(channel, 'name', channel.id)}.")
+            log.info(
+                f"Sent image notification for {member.display_name} ({member.id}) in guild={member.guild.id} "
+                f"to #{getattr(channel, 'name', channel.id)} ({getattr(channel, 'id', channel)})."
+            )
         except (aiohttp.ClientError, discord.HTTPException, OSError, TimeoutError) as e:
             log.error(
                 f"Failed to send image card for member={member.id} in guild={member.guild.id} "
@@ -171,7 +182,7 @@ class NotificationService:
         member_count: int | None = None,
     ) -> None:
         try:
-            color = parse_color(config.get("color", "0x3498DB"))
+            color = parse_color(config.get("color") or "0x3498DB", strict=False)
             description = cls._fmt(config.get("description", ""), member, boost_count, boost_tier, member_count)
             title = (
                 cls._fmt(config.get("title", ""), member, boost_count, boost_tier, member_count)
@@ -216,11 +227,11 @@ class NotificationService:
                     )
 
             images = config.get("images", [])
-            img_choice = ""
-            if isinstance(images, list) and images:
-                img_choice = str(random.choice(images)).strip()
-            elif isinstance(images, str) and images:
-                img_choice = images.strip()
+            if images is None:
+                images = []
+            if not isinstance(images, list):
+                raise TypeError(f"notification 'images' must be a list of strings, got {type(images).__name__}")
+            img_choice = str(random.choice(images)).strip() if images else ""
 
             attachment_file = None
             if img_choice and not is_hex_color(img_choice):
@@ -253,7 +264,10 @@ class NotificationService:
             if attachment_file:
                 send_kwargs["file"] = attachment_file
             await channel.send(**send_kwargs)
-            log.info(f"Sent embed notification for {member.display_name} ({member.id}) to #{getattr(channel, 'name', channel.id)}.")
+            log.info(
+                f"Sent embed notification for {member.display_name} ({member.id}) in guild={member.guild.id} "
+                f"to #{getattr(channel, 'name', channel.id)} ({getattr(channel, 'id', channel)})."
+            )
         except (aiohttp.ClientError, discord.HTTPException, OSError, TimeoutError) as e:
             log.error(
                 f"Failed to send notification embed for member={member.id} in guild={member.guild.id} "

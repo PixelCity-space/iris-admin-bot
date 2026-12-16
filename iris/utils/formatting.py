@@ -14,9 +14,11 @@ def is_hex_color(value: str) -> bool:
     return len(stripped) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in stripped)
 
 
-def parse_color(value: Any, default: int = 0x3498DB, *, strict: bool = False) -> int:
+def parse_color(value: Any, default: int = 0x3498DB, *, strict: bool = True) -> int:
     """Parse RGB int or hex color strings like '#3498DB' or '0x3498DB' into an int."""
     if value is None:
+        if strict:
+            raise ValueError("Invalid hex color: expected str or int, got None")
         return default
     if isinstance(value, bool):
         if strict:
@@ -30,8 +32,13 @@ def parse_color(value: Any, default: int = 0x3498DB, *, strict: bool = False) ->
             raise ValueError(f"Color integer out of 24-bit RGB range (0..0xFFFFFF): {value!r}")
         log.warning(f"Out-of-range color '{value}', falling back to {hex(default)}")
         return default
+    if not isinstance(value, str):
+        if strict:
+            raise ValueError(f"Invalid hex color: expected str or int, got {type(value).__name__} ({value!r})")
+        log.warning(f"Invalid hex color type '{type(value).__name__}', falling back to {hex(default)}")
+        return default
 
-    color_str = str(value).strip()
+    color_str = value.strip()
     if color_str.startswith("#"):
         color_str = "0x" + color_str[1:]
     try:

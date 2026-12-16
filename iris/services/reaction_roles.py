@@ -99,7 +99,10 @@ class ReactionRolesService:
         try:
             return await self.bot.fetch_channel(channel_id)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException) as e:
-            log.error(f"Channel {channel_id} for reaction role '{identifier}' is unreachable: {e}")
+            log.error(
+                f"Channel {channel_id} for reaction role '{identifier}' is unreachable: {type(e).__name__}: {e}",
+                exc_info=True,
+            )
             return None
 
     async def _fetch_or_migrate_existing_message(
@@ -121,7 +124,9 @@ class ReactionRolesService:
                 return True, None
             except discord.Forbidden:
                 log.error(
-                    f"Forbidden: Missing read_message_history in channel {channel_id} for reaction role '{identifier}'; skipping to avoid duplicate panel."
+                    f"Forbidden: Missing read_message_history in channel {channel_id} (guild={guild_id}) "
+                    f"for reaction role '{identifier}'; skipping to avoid duplicate panel.",
+                    exc_info=True,
                 )
                 return False, None
 
@@ -166,8 +171,22 @@ class ReactionRolesService:
                             try:
                                 old_msg = await old_ch.fetch_message(saved_mid)
                                 await old_msg.delete()
-                            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                                pass
+                            except discord.NotFound:
+                                log.debug(
+                                    f"Disabled reaction role panel '{identifier}' msg={saved_mid} already absent "
+                                    f"in channel={saved_cid} (guild={guild.id})."
+                                )
+                            except (discord.Forbidden, discord.HTTPException) as del_err:
+                                log.warning(
+                                    f"Could not delete disabled reaction role panel '{identifier}' msg={saved_mid} "
+                                    f"in channel={saved_cid} (guild={guild.id}): {type(del_err).__name__}: {del_err}",
+                                    exc_info=True,
+                                )
+                        else:
+                            log.warning(
+                                f"Disabled reaction role panel '{identifier}': channel={saved_cid} not in cache "
+                                f"for cleanup of msg={saved_mid} (guild={guild.id})."
+                            )
                         self.reaction_message_cache.pop((guild.id, saved_mid), None)
                         await self.db.reaction_roles.delete_reaction_role_message(guild.id, identifier)
                 log.debug(f"Skipping disabled reaction role panel config[{idx}] ({identifier!r}).")
@@ -218,13 +237,17 @@ class ReactionRolesService:
             else:
                 self.reaction_message_cache.pop((guild.id, message.id), None)
         except Exception as e:
-            log.error(f"Error processing reaction role {idx}: {e}", exc_info=True)
+            log.error(
+                f"Error processing reaction role [{idx}] (identifier={config_data.get('identifier')!r}, "
+                f"guild={guild.id}): {type(e).__name__}: {e}",
+                exc_info=True,
+            )
 
     async def init_panels(self) -> None:
         """Wait until the bot is ready and reconcile all configured reaction/button role panels."""
         await self.bot.wait_until_ready()
 
-        log.info(f"ReactionRoles initialization triggered. Config count: {len(Config.REACTION_ROLES)}")
+        log.info(f"ReactionRoles initialization triggered (guild={Config.GUILD_ID}). Config count: {len(Config.REACTION_ROLES)}")
         if not Config.REACTION_ROLES:
             return
 
@@ -236,13 +259,27 @@ class ReactionRolesService:
         bot_name = guild.me.display_name if guild.me else (self.bot.user.name if self.bot.user else "Iris")
         enabled_button_roles: set[int] = set()
         disabled_button_roles: set[int] = set()
-        for panel in Config.REACTION_ROLES:
-            if not isinstance(panel, dict) or panel.get("mode") != "buttons":
+        roles_by_name = {r.name: r for r in guild.roles}
+        for idx, panel in enumerate(Config.REACTION_ROLES):
+            if not isinstance(panel, dict):
+                raise TypeError(f"Config.REACTION_ROLES[{idx}] must be a dict, got {type(panel).__name__}")
+            if panel.get("mode") != "buttons":
                 continue
             target_set = disabled_button_roles if panel.get("enabled", True) is False else enabled_button_roles
-            for m in panel.get("mappings") or ():
-                if isinstance(m, dict) and m.get("role_id"):
+            mappings = panel.get("mappings")
+            if mappings is None:
+                continue
+            if not isinstance(mappings, list):
+                raise TypeError(f"Reaction role panel[{idx}] 'mappings' must be a list, got {type(mappings).__name__}")
+            for m_idx, m in enumerate(mappings):
+                if not isinstance(m, dict):
+                    raise TypeError(f"Reaction role panel[{idx}].mappings[{m_idx}] must be a dict")
+                if m.get("role_id"):
                     target_set.add(int(m["role_id"]))
+                elif m.get("role_name"):
+                    resolved_r = roles_by_name.get(str(m["role_name"]))
+                    if resolved_r is not None:
+                        target_set.add(resolved_r.id)
         self.disabled_button_roles = disabled_button_roles - enabled_button_roles
         seen_identifiers: set[str] = set()
         await asyncio.gather(

@@ -48,8 +48,7 @@ class LoggingCog(commands.Cog):
         guild = self.bot.get_guild(guild_id) if guild_id else None
         resolved = self.bot.get_channel(channel_id)
         if resolved is None and guild is not None:
-            getter = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
-            resolved = getter(channel_id) if getter else None
+            resolved = guild.get_channel_or_thread(channel_id)
         return is_log_channel_or_thread(resolved if resolved is not None else channel_id, log_channel, guild=guild)
 
     def _is_payload_tracked(self, payload) -> bool:
@@ -58,7 +57,7 @@ class LoggingCog(commands.Cog):
             return is_tracked_guild(guild_id)
         ch = self.bot.get_channel(getattr(payload, "channel_id", 0))
         ch_guild_id = getattr(getattr(ch, "guild", None), "id", None)
-        return True if ch_guild_id is None else is_tracked_guild(ch_guild_id)
+        return is_tracked_guild(ch_guild_id) if ch_guild_id is not None else False
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
@@ -147,6 +146,10 @@ class LoggingCog(commands.Cog):
                     loggable_count += 1
 
         if loggable_count == 0:
+            log.debug(
+                f"Bulk delete in channel={payload.channel_id} (guild={getattr(payload, 'guild_id', None)}) "
+                f"ignored: all {len(message_ids)} message(s) excluded by logging policy."
+            )
             return
 
         channel_obj = self.bot.get_channel(payload.channel_id)
@@ -170,6 +173,11 @@ class LoggingCog(commands.Cog):
         view = self.service.build_audit_card_from_user(moderator, title, Config.COLOR_DANGER, fields=fields)
         if view:
             await self.service.send_card(channel, view)
+        else:
+            log.warning(
+                f"Skipped bulk delete log card in channel={payload.channel_id} "
+                f"(guild={getattr(payload, 'guild_id', None)}): build_audit_card_from_user returned None."
+            )
 
     @commands.Cog.listener()
     async def on_raw_message_edit(self, payload):
@@ -412,6 +420,10 @@ class LoggingCog(commands.Cog):
             fields.append(LogField(Messages.FIELD_NAME, f"`{before.name}` → `{after.name}`"))
         if before.color != after.color:
             fields.append(LogField(Messages.FIELD_COLOR, f"`{before.color}` → `{after.color}`"))
+        if before.hoist != after.hoist:
+            fields.append(LogField("Hoist", f"`{before.hoist}` → `{after.hoist}`", inline=True))
+        if before.mentionable != after.mentionable:
+            fields.append(LogField("Mentionable", f"`{before.mentionable}` → `{after.mentionable}`", inline=True))
         if not fields:
             return
 

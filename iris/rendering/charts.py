@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import io
 import threading
 from collections import OrderedDict
@@ -163,7 +164,15 @@ def draw_user_activity_chart(
     if not data:
         return None
 
-    dates = tuple(d.strftime("%m-%d") if hasattr(d, "strftime") else str(d)[5:10] for d, _, _ in data)
+    formatted_dates: list[str] = []
+    for d, _, _ in data:
+        if isinstance(d, (datetime.date, datetime.datetime)):
+            formatted_dates.append(d.strftime("%m-%d"))
+        elif isinstance(d, str):
+            formatted_dates.append(datetime.date.fromisoformat(d[:10]).strftime("%m-%d"))
+        else:
+            raise TypeError(f"Expected date, datetime, or ISO date string for chart label, got {type(d).__name__}: {d!r}")
+    dates = tuple(formatted_dates)
     points = tuple(round(float(p or 0)) for _, p, _ in data)
     voice = tuple(round(float(v or 0)) for _, _, v in data)
     cache_key = ("user_activity", dates, points, voice, title, points_label, voice_label, y_points_label, y_voice_label)

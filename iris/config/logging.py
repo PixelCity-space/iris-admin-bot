@@ -32,7 +32,10 @@ def setup_logger(name: str = "ActivityBot", log_file: str | None = None, level: 
     os.makedirs(_LOGS_DIR, exist_ok=True)
     target_file = log_file or os.path.join(_LOGS_DIR, "activity_bot.log")
     if level is None:
-        resolved_level, _ = parse_log_level(os.getenv("LOG_LEVEL"), logging.INFO)
+        raw_level = os.getenv("LOG_LEVEL")
+        resolved_level, is_valid = parse_log_level(raw_level, logging.INFO)
+        if not is_valid:
+            raise ValueError(f"Invalid LOG_LEVEL {raw_level!r}")
     else:
         resolved_level = level
 
@@ -66,9 +69,9 @@ log = setup_logger()
 def configure_log_level(level_name: str | None) -> int:
     """Update the shared ActivityBot logger level from environment/config."""
     resolved, is_valid = parse_log_level(level_name, logging.INFO)
-    log.setLevel(resolved)
     if not is_valid:
-        log.warning(f"Invalid LOG_LEVEL '{level_name}', falling back to INFO.")
+        raise ValueError(f"Invalid LOG_LEVEL {level_name!r}")
+    log.setLevel(resolved)
     return resolved
 
 

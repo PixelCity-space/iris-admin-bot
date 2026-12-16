@@ -57,31 +57,47 @@ class ArchiveService:
             "timestamp": rec[8],
         }
 
-    async def flush(self) -> None:
+    async def flush(self) -> bool:
         """Flush buffered live messages to PostgreSQL in a single batch."""
         async with self._flush_lock:
             if not self.pending_messages:
-                return
+                return True
             batch = self.pending_messages
             self.pending_messages = []
             try:
                 await self.db.archive.insert_messages_batch(batch)
                 log.debug(f"Flushed {len(batch)} archived messages to DB.")
+                return True
             except _NON_TRANSIENT_DB_ERRORS as e:
+                guilds = sorted({r[1] for r in batch})[:5]
+                channels = sorted({r[2] for r in batch})[:5]
+                sample_msgs = [r[0] for r in batch[:5]]
                 log.error(
-                    f"Dropping non-transient invalid archive batch ({len(batch)} messages): {type(e).__name__}: {e}",
+                    f"Dropping non-transient invalid archive batch ({len(batch)} messages, "
+                    f"guilds={guilds}, channels={channels}, sample_msgs={sample_msgs}): "
+                    f"{type(e).__name__}: {e}",
                     exc_info=True,
                 )
+                return False
             except _TRANSIENT_DB_ERRORS as e:
                 restored = batch + self.pending_messages
                 if len(restored) > _MAX_PENDING_ARCHIVE_MESSAGES:
                     dropped = len(restored) - _MAX_PENDING_ARCHIVE_MESSAGES
+                    dropped_slice = restored[:dropped]
                     restored = restored[dropped:]
                     log.error(
-                        f"Archive buffer exceeded {_MAX_PENDING_ARCHIVE_MESSAGES} after flush failure; dropped {dropped} oldest messages."
+                        f"Archive buffer exceeded {_MAX_PENDING_ARCHIVE_MESSAGES} after flush failure; "
+                        f"dropped {dropped} oldest messages "
+                        f"(guilds={sorted({r[1] for r in dropped_slice})[:5]}, "
+                        f"sample_msgs={[r[0] for r in dropped_slice[:5]]})."
                     )
                 self.pending_messages = restored
-                log.error(f"Error flushing {len(batch)} archived messages (re-queued): {e}", exc_info=True)
+                log.error(
+                    f"Error flushing {len(batch)} archived messages (re-queued, "
+                    f"guilds={sorted({r[1] for r in batch})[:5]}): {e}",
+                    exc_info=True,
+                )
+                return False
 
     async def archive_message(self, message: discord.Message, guild_id: int) -> None:
         """Buffer a live guild message for batch insert, or insert immediately when buffering is disabled."""
@@ -188,9 +204,9 @@ class ArchiveService:
             self._store_edit_snapshot(message_id, after_content, archive_msg)
             if not fut.done():
                 fut.set_result((True, archive_msg))
-        except Exception as e:
+        except (*_NON_TRANSIENT_DB_ERRORS, *_TRANSIENT_DB_ERRORS) as e:
             log.error(
-                f"Error updating archived message {message_id} on edit: {e}",
+                f"Error updating archived message {message_id} on edit: {type(e).__name__}: {e}",
                 exc_info=True,
             )
             if not fut.done():

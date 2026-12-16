@@ -7,17 +7,12 @@ from typing import Any
 from dotenv import load_dotenv
 
 from iris.config.logging import configure_log_level, log
-from iris.config.store import read_config_json, require_type
-from iris.config.validation import validate_config
+from iris.config.store import read_config_json, require_key, require_type
+from iris.config.validation import validate_config, validate_domain_config
 from iris.utils.formatting import parse_color
 
 load_dotenv(override=True)
 configure_log_level(os.getenv("LOG_LEVEL", "INFO"))
-
-_DEFAULT_MEDIA_PATTERNS = [
-    r"https?://(?:www\.)?(?:youtube\.com|youtu\.be|tiktok\.com|imgur\.com|instagram\.com|giphy\.com|media\.giphy\.com|tenor\.com|fb\.watch|facebook\.com|fbcdn\.net)/[^\s]+",
-    r"https?://[^\s]+\.(?:jpg|jpeg|png|gif|webp|mp4|webm|mov)(?:\?[^\s]+)?",
-]
 
 ELITE_CATEGORY_CONFIG_MAP = {
     "spotify": "spotify",
@@ -113,12 +108,14 @@ class Config:
         logging_data = require_type(read_config_json(cls.CONFIG_DIR, "logging.json"), dict, "config/logging.json")
         emojis_data = require_type(read_config_json(cls.CONFIG_DIR, "emojis.json"), dict, "config/emojis.json")
 
-        roles = require_type(bot_cfg.get("roles", {}), dict, "config/bot.json:roles")
-        cls.STAGE_1_ROLE_ID = roles.get("stage_1_id", 0)
-        cls.STAGE_2_ROLE_ID = roles.get("stage_2_id", 0)
-        cls.BASIC_MEMBER_ROLE_ID = roles.get("basic_member_role_id", 0)
-        cls.BASIC_MEMBER_EXCLUDED_ROLES = frozenset(roles.get("basic_member_excluded_roles", []))
-        cls.ELITE_EXCLUDE_ROLE_ID = roles.get("elite_exclude_role_id", 0)
+        roles = require_key(bot_cfg, "roles", dict, "config/bot.json")
+        cls.STAGE_1_ROLE_ID = require_key(roles, "stage_1_id", int, "config/bot.json:roles")
+        cls.STAGE_2_ROLE_ID = require_key(roles, "stage_2_id", int, "config/bot.json:roles")
+        cls.BASIC_MEMBER_ROLE_ID = require_key(roles, "basic_member_role_id", int, "config/bot.json:roles")
+        cls.BASIC_MEMBER_EXCLUDED_ROLES = frozenset(
+            require_key(roles, "basic_member_excluded_roles", list, "config/bot.json:roles")
+        )
+        cls.ELITE_EXCLUDE_ROLE_ID = require_key(roles, "elite_exclude_role_id", int, "config/bot.json:roles")
         raw_role_sync = roles.get("role_sync")
         cls.ROLE_SYNC = (
             require_type(raw_role_sync, dict, "config/bot.json:roles.role_sync")
@@ -126,77 +123,108 @@ class Config:
             else {}
         )
 
-        channels = require_type(bot_cfg.get("channels", {}), dict, "config/bot.json:channels")
-        cls.GUILD_ID = channels.get("guild_id", 0)
-        cls.AFK_CHANNEL_ID = channels.get("afk_id", 0)
-        cls.EXCLUDED_CHANNELS = frozenset(channels.get("excluded", []))
-
-        ui = require_type(bot_cfg.get("ui", {}), dict, "config/bot.json:ui")
-        cls.PREFIX = ui.get("prefix", "!")
-        cls.SUFFIX = ui.get("suffix", "")
-        cls.LEADERBOARD_LIMIT = ui.get("leaderboard_limit", 10)
-        cls.REPORT_LOG_LIMIT = ui.get("report_log_limit", 300)
-        cls.DEFAULT_GAMES = require_type(ui.get("default_games", {}), dict, "config/bot.json:ui.default_games")
-        cls.LANGUAGE = ui.get("language", "hu")
-        cls.GAME_ROLE_PREFIX = ui.get("game_role_prefix", "Player: ")
-        cls.PRESENCE_ROTATION_MINUTES = ui.get("presence_rotation_minutes", 5)
-        cls.PRESENCE_ROTATION = require_type(
-            ui.get("presence_rotation", ["stats", "sassy"]), list, "config/bot.json:ui.presence_rotation"
-        )
-        cls.COLOR_PRIMARY = parse_color(ui.get("color_primary"), 0x3498DB, strict=True)
-        cls.COLOR_SUCCESS = parse_color(ui.get("color_success"), 0x2ECC71, strict=True)
-        cls.COLOR_WARNING = parse_color(ui.get("color_warning"), 0xFEE75C, strict=True)
-        cls.COLOR_DANGER = parse_color(ui.get("color_danger"), 0xED4245, strict=True)
-        cls.COLOR_ACCENT = parse_color(ui.get("color_accent"), 0xEB459E, strict=True)
-        cls.DEFAULT_STREAM_NAME = ui.get("default_stream_name", "Screen")
-
-        media = require_type(bot_cfg.get("media", {}), dict, "config/bot.json:media")
-        cls.MEDIA_PATTERNS = require_type(
-            media.get("patterns", list(_DEFAULT_MEDIA_PATTERNS)), list, "config/bot.json:media.patterns"
+        channels = require_key(bot_cfg, "channels", dict, "config/bot.json")
+        cls.GUILD_ID = require_key(channels, "guild_id", int, "config/bot.json:channels")
+        cls.AFK_CHANNEL_ID = require_key(channels, "afk_id", int, "config/bot.json:channels")
+        cls.EXCLUDED_CHANNELS = frozenset(
+            require_key(channels, "excluded", list, "config/bot.json:channels")
         )
 
-        user_mapping = require_type(bot_cfg.get("user_mapping", {}), dict, "config/bot.json:user_mapping")
-        cls.USER_MAPPING = {int(k): int(v) for k, v in user_mapping.items()}
+        ui = require_key(bot_cfg, "ui", dict, "config/bot.json")
+        cls.PREFIX = require_key(ui, "prefix", str, "config/bot.json:ui")
+        cls.SUFFIX = require_key(ui, "suffix", str, "config/bot.json:ui")
+        cls.LEADERBOARD_LIMIT = require_key(ui, "leaderboard_limit", int, "config/bot.json:ui")
+        cls.REPORT_LOG_LIMIT = require_key(ui, "report_log_limit", int, "config/bot.json:ui")
+        cls.DEFAULT_GAMES = require_key(ui, "default_games", dict, "config/bot.json:ui")
+        cls.LANGUAGE = require_key(ui, "language", str, "config/bot.json:ui")
+        cls.GAME_ROLE_PREFIX = require_key(ui, "game_role_prefix", str, "config/bot.json:ui")
+        cls.PRESENCE_ROTATION_MINUTES = require_key(
+            ui, "presence_rotation_minutes", (int, float), "config/bot.json:ui"
+        )
+        cls.PRESENCE_ROTATION = require_key(ui, "presence_rotation", list, "config/bot.json:ui")
+        cls.COLOR_PRIMARY = parse_color(
+            require_key(ui, "color_primary", (int, str), "config/bot.json:ui"), strict=True
+        )
+        cls.COLOR_SUCCESS = parse_color(
+            require_key(ui, "color_success", (int, str), "config/bot.json:ui"), strict=True
+        )
+        cls.COLOR_WARNING = parse_color(
+            require_key(ui, "color_warning", (int, str), "config/bot.json:ui"), strict=True
+        )
+        cls.COLOR_DANGER = parse_color(
+            require_key(ui, "color_danger", (int, str), "config/bot.json:ui"), strict=True
+        )
+        cls.COLOR_ACCENT = parse_color(
+            require_key(ui, "color_accent", (int, str), "config/bot.json:ui"), strict=True
+        )
+        cls.DEFAULT_STREAM_NAME = require_key(ui, "default_stream_name", str, "config/bot.json:ui")
+
+        media = require_key(bot_cfg, "media", dict, "config/bot.json")
+        cls.MEDIA_PATTERNS = require_key(media, "patterns", list, "config/bot.json:media")
+
+        user_mapping = require_key(bot_cfg, "user_mapping", dict, "config/bot.json")
+        parsed_mapping: dict[int, int] = {}
+        for raw_alt, raw_main in user_mapping.items():
+            if not isinstance(raw_alt, str) or not raw_alt.strip().isdigit():
+                raise ValueError(f"config/bot.json:user_mapping keys must be numeric snowflake strings, got {raw_alt!r}")
+            alt_id = int(raw_alt.strip())
+            main_id = require_type(raw_main, int, f"config/bot.json:user_mapping[{raw_alt!r}]")
+            if alt_id <= 0 or main_id <= 0:
+                raise ValueError(
+                    f"config/bot.json:user_mapping IDs must be positive integers, got {alt_id!r} -> {main_id!r}"
+                )
+            parsed_mapping[alt_id] = main_id
+        cls.USER_MAPPING = parsed_mapping
         cls._rebuild_main_to_alts()
 
-        thresholds = require_type(activity_data.get("thresholds", {}), dict, "config/activity.json:thresholds")
-        cls.STAGE_1_DAYS = thresholds.get("stage_1_days", 14)
-        cls.STAGE_2_GRACE_DAYS = thresholds.get("stage_2_grace_days", 7)
-        cls.INACTIVE_GAME_DAYS = thresholds.get("inactive_game_days", 30)
-        cls.SOCIAL_STATS_DAYS = thresholds.get("social_stats_days", 30)
-        cls.CHECK_INTERVAL_HOURS = thresholds.get("check_interval_hours", 12)
-        cls.ELITE_WIN_THRESHOLD = thresholds.get("elites_win_threshold", 5)
-        cls.VARIETY_MIN_MINUTES = thresholds.get("variety_min_minutes", 30)
-        cls.BASIC_MEMBER_THRESHOLD_MINS = thresholds.get("basic_member_time_threshold_minutes", 15)
+        thresholds = require_key(activity_data, "thresholds", dict, "config/activity.json")
+        cls.STAGE_1_DAYS = require_key(thresholds, "stage_1_days", int, "config/activity.json:thresholds")
+        cls.STAGE_2_GRACE_DAYS = require_key(thresholds, "stage_2_grace_days", int, "config/activity.json:thresholds")
+        cls.INACTIVE_GAME_DAYS = require_key(thresholds, "inactive_game_days", int, "config/activity.json:thresholds")
+        cls.SOCIAL_STATS_DAYS = require_key(thresholds, "social_stats_days", int, "config/activity.json:thresholds")
+        cls.CHECK_INTERVAL_HOURS = require_key(
+            thresholds, "check_interval_hours", (int, float), "config/activity.json:thresholds"
+        )
+        cls.ELITE_WIN_THRESHOLD = require_key(thresholds, "elites_win_threshold", int, "config/activity.json:thresholds")
+        cls.VARIETY_MIN_MINUTES = require_key(
+            thresholds, "variety_min_minutes", (int, float), "config/activity.json:thresholds"
+        )
+        cls.BASIC_MEMBER_THRESHOLD_MINS = require_key(
+            thresholds, "basic_member_time_threshold_minutes", (int, float), "config/activity.json:thresholds"
+        )
 
-        scoring = require_type(activity_data.get("scoring", {}), dict, "config/activity.json:scoring")
-        cls.POINTS_MESSAGE_BASE = scoring.get("points_message_base", 1)
-        cls.POINTS_MESSAGE_SCALE = scoring.get("points_message_scale", 50)
-        cls.POINTS_MESSAGE_MAX = scoring.get("points_message_max", 5)
-        cls.MESSAGE_DUPLICATE_WINDOW_SECONDS = scoring.get("message_duplicate_window_seconds", 300)
-        cls.POINTS_REACTION = scoring.get("points_reaction", 2)
-        cls.REACTION_COOLDOWN_SECONDS = scoring.get("reaction_cooldown_seconds", 15)
-        cls.POINTS_VOICE = scoring.get("points_voice_per_min", 2)
-        cls.POINTS_STREAM_BONUS = scoring.get("points_voice_streaming_bonus", 2)
-        cls.POINTS_VIDEO_BONUS = scoring.get("points_voice_video_bonus", 1)
-        cls.POINTS_MEDIA_BONUS = scoring.get("points_media_bonus", 3)
+        scoring = require_key(activity_data, "scoring", dict, "config/activity.json")
+        cls.POINTS_MESSAGE_BASE = require_key(scoring, "points_message_base", (int, float), "config/activity.json:scoring")
+        cls.POINTS_MESSAGE_SCALE = require_key(scoring, "points_message_scale", (int, float), "config/activity.json:scoring")
+        cls.POINTS_MESSAGE_MAX = require_key(scoring, "points_message_max", (int, float), "config/activity.json:scoring")
+        cls.MESSAGE_DUPLICATE_WINDOW_SECONDS = require_key(
+            scoring, "message_duplicate_window_seconds", (int, float), "config/activity.json:scoring"
+        )
+        cls.POINTS_REACTION = require_key(scoring, "points_reaction", (int, float), "config/activity.json:scoring")
+        cls.REACTION_COOLDOWN_SECONDS = require_key(
+            scoring, "reaction_cooldown_seconds", (int, float), "config/activity.json:scoring"
+        )
+        cls.POINTS_VOICE = require_key(scoring, "points_voice_per_min", (int, float), "config/activity.json:scoring")
+        cls.POINTS_STREAM_BONUS = require_key(
+            scoring, "points_voice_streaming_bonus", (int, float), "config/activity.json:scoring"
+        )
+        cls.POINTS_VIDEO_BONUS = require_key(scoring, "points_voice_video_bonus", (int, float), "config/activity.json:scoring")
+        cls.POINTS_MEDIA_BONUS = require_key(scoring, "points_media_bonus", (int, float), "config/activity.json:scoring")
 
         cls.ELITE_ROLES = elites_data
 
-        notif_defaults = require_type(
-            notif_data.get("notification_defaults", {}), dict, "config/notifications.json:notification_defaults"
-        )
+        notif_defaults = require_key(notif_data, "notification_defaults", dict, "config/notifications.json")
         cls.WELCOME = {
             **notif_defaults,
-            **require_type(notif_data.get("welcome", {}), dict, "config/notifications.json:welcome"),
+            **require_key(notif_data, "welcome", dict, "config/notifications.json"),
         }
         cls.LEAVE = {
             **notif_defaults,
-            **require_type(notif_data.get("leave", {}), dict, "config/notifications.json:leave"),
+            **require_key(notif_data, "leave", dict, "config/notifications.json"),
         }
         cls.BOOST = {
             **notif_defaults,
-            **require_type(notif_data.get("boost", {}), dict, "config/notifications.json:boost"),
+            **require_key(notif_data, "boost", dict, "config/notifications.json"),
         }
 
         cls.REACTION_ROLES = reaction_roles_data
@@ -240,10 +268,9 @@ class Config:
         snapshot = cls._snapshot_domain_attrs()
         try:
             cls._load_all()
-            if cls.TOKEN and cls.DATABASE_URL:
-                val_error = cls.validate()
-                if val_error:
-                    raise ValueError(f"Config validation failed during reload: {val_error}")
+            val_error = cls.validate_domain()
+            if val_error:
+                raise ValueError(f"Config validation failed during reload: {val_error}")
             for hook in cls._reload_hooks:
                 hook(cls)
             return True
@@ -281,6 +308,10 @@ class Config:
         main_id = cls.get_main_id(user_id)
         alts = cls.MAIN_TO_ALTS.get(main_id, ())
         return (main_id, *alts)
+
+    @classmethod
+    def validate_domain(cls) -> str | None:
+        return validate_domain_config(cls)
 
     @classmethod
     def validate(cls) -> str | None:

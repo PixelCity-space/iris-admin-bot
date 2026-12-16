@@ -5,7 +5,7 @@ from typing import Any
 import discord
 from discord.ui import ActionRow, Container, LayoutView, MediaGallery, Section, Separator, TextDisplay, Thumbnail
 
-from iris.config import Messages
+from iris.config import Messages, log
 from iris.utils import parse_color
 
 BUTTON_STYLE_MAP = {
@@ -64,8 +64,9 @@ def normalize_component_tree(items) -> list[dict]:
     for item in items or ():
         to_dict = getattr(item, "to_dict", None)
         raw = to_dict() if callable(to_dict) else dict(item)
-        if isinstance(raw, dict):
-            out.append(_normalize_component_dict(raw))
+        if not isinstance(raw, dict):
+            raise TypeError(f"Expected dict from component serialization, got {type(raw).__name__}")
+        out.append(_normalize_component_dict(raw))
     return out
 
 
@@ -86,7 +87,7 @@ def build_reaction_role_panel_view(
     """Build the LayoutView for a reaction-role or button-role panel."""
     view = LayoutView()
     container: Container[Any] = Container(
-        accent_color=discord.Color(parse_color(config_data.get("color", "0x5865F2"), 0x5865F2))
+        accent_color=discord.Color(parse_color(config_data.get("color") or "0x5865F2"))
     )
 
     title = (config_data.get("title") or Messages.RR_DEFAULT_TITLE).replace("{bot_name}", bot_name)
@@ -110,11 +111,15 @@ def build_reaction_role_panel_view(
     if mode == "reactions":
         if show_list and mappings:
             container.add_item(Separator(visible=False))
-            lines = [
-                f"{prefix_fmt}{m['emoji']} **{m.get('label', '')}**"
-                for m in mappings
-                if m.get("emoji")
-            ]
+            lines = []
+            for m_idx, m in enumerate(mappings):
+                if not m.get("emoji"):
+                    log.warning(
+                        f"Reaction role panel '{config_data.get('identifier', '<unknown>')}' mapping[{m_idx}] "
+                        f"skipped in 'reactions' mode: missing 'emoji'."
+                    )
+                    continue
+                lines.append(f"{prefix_fmt}{m['emoji']} **{m.get('label', '')}**")
             if lines:
                 quote_prefix = ">>> " if list_quote else ""
                 container.add_item(TextDisplay(quote_prefix + "\n".join(lines)))
@@ -123,9 +128,14 @@ def build_reaction_role_panel_view(
         rows: list[ActionRow[Any]] = []
         current_row = _new_action_row()
         button_count = 0
-        for mapping in mappings:
+        for m_idx, mapping in enumerate(mappings):
             role_id = mapping.get("role_id")
             if not role_id:
+                log.warning(
+                    f"Button panel '{config_data.get('identifier', '<unknown>')}' mapping[{m_idx}] "
+                    f"(role_name={mapping.get('role_name')!r}, label={mapping.get('label')!r}) "
+                    f"skipped: missing resolved 'role_id'."
+                )
                 continue
             if len(current_row.children) >= row_size:
                 rows.append(current_row)

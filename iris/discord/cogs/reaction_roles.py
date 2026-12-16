@@ -68,6 +68,10 @@ class ReactionRolesCog(commands.Cog):
             if (msg_id is not None and msg_id in self.service.disabled_message_ids) or (
                 role_id in self.service.disabled_button_roles
             ):
+                log.warning(
+                    f"Rejected disabled reaction-role button '{custom_id}' "
+                    f"(msg={msg_id}, role={role_id}, guild={guild.id}, user={interaction.user.id})."
+                )
                 await send_interaction_error(
                     interaction,
                     Messages.RR_ERROR_GENERIC,
@@ -78,21 +82,35 @@ class ReactionRolesCog(commands.Cog):
             if role in member.roles:
                 await member.remove_roles(role)
                 await interaction.response.send_message(Messages.RR_ROLE_REMOVED.format(role=role.name), ephemeral=True)
-                log.info(f"ReactionRoleButton: Removed {role.name} from {member.display_name}")
+                log.info(
+                    f"ReactionRoleButton: Removed {role.name} ({role.id}) from "
+                    f"{member.display_name} ({member.id}) in guild={guild.id}."
+                )
             else:
                 await member.add_roles(role)
                 await interaction.response.send_message(Messages.RR_ROLE_ADDED.format(role=role.name), ephemeral=True)
-                log.info(f"ReactionRoleButton: Added {role.name} to {member.display_name}")
+                log.info(
+                    f"ReactionRoleButton: Added {role.name} ({role.id}) to "
+                    f"{member.display_name} ({member.id}) in guild={guild.id}."
+                )
         except discord.Forbidden:
             log.warning(
                 f"Forbidden: Could not manage reaction-role button '{custom_id}' for "
-                f"{interaction.user.display_name} ({interaction.user.id}) in {getattr(interaction.guild, 'name', 'DM')}."
+                f"{interaction.user.display_name} ({interaction.user.id}) "
+                f"in {getattr(interaction.guild, 'name', 'DM')} ({interaction.guild_id}, "
+                f"channel={interaction.channel_id}, msg={getattr(getattr(interaction, 'message', None), 'id', None)})."
             )
             await send_interaction_error(
                 interaction, Messages.RR_ERROR_GENERIC, context=f"reaction-role button '{custom_id}'"
             )
         except Exception as e:
-            log.error(f"Error handling reaction role button '{custom_id}': {type(e).__name__}: {e}", exc_info=True)
+            log.error(
+                f"Error handling reaction role button '{custom_id}' "
+                f"(guild={interaction.guild_id}, channel={interaction.channel_id}, "
+                f"user={interaction.user.id}, msg={getattr(getattr(interaction, 'message', None), 'id', None)}): "
+                f"{type(e).__name__}: {e}",
+                exc_info=True,
+            )
             await send_interaction_error(
                 interaction, Messages.RR_ERROR_GENERIC, context=f"reaction-role button '{custom_id}'"
             )
@@ -151,9 +169,18 @@ class ReactionRolesCog(commands.Cog):
                 await member.remove_roles(role)
                 log.info(f"ReactionRole: Removed {role.name} from {member.display_name}")
         except discord.Forbidden:
-            log.warning(f"Forbidden: Could not manage role {role.name} for {member.display_name}. Check bot position hierarchy.")
+            log.warning(
+                f"Forbidden: Could not manage role {role.name} ({role.id}) for "
+                f"{member.display_name} ({member.id}) in {guild.name} ({guild.id}, "
+                f"channel={payload.channel_id}, msg={payload.message_id}). Check bot position hierarchy."
+            )
         except Exception as e:
-            log.error(f"Error managing reaction role '{role.name}' for {member.display_name}: {e}", exc_info=True)
+            log.error(
+                f"Error managing reaction role '{role.name}' ({role.id}) for "
+                f"{member.display_name} ({member.id}) in guild={guild.id} "
+                f"(channel={payload.channel_id}, msg={payload.message_id}): {e}",
+                exc_info=True,
+            )
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload):

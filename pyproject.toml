@@ -16,6 +16,9 @@ dependencies = [
 [tool.setuptools.packages.find]
 include = ["iris*"]
 
+[tool.setuptools.package-data]
+"iris.db" = ["migrations/*.sql"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

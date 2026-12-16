@@ -9,7 +9,7 @@ from typing import Any
 
 import discord
 
-from iris.config import Config
+from iris.config import Config, log
 from iris.utils import ensure_utc, utc_now
 
 EXPORT_SECTIONS = ("all", "server", "members", "games", "logs")
@@ -167,7 +167,7 @@ def build_members_section(
         if not data:
             continue
 
-        voice_mins = float(data.get("voice_minutes") or 0.0)
+        voice_mins = float(data["voice_minutes"])
         sess = sessions.get((guild.id, main_id))
         if sess is not None:
             voice_mins += max(0.0, (now - ensure_utc(sess.started_at)).total_seconds() / 60)
@@ -203,8 +203,8 @@ def build_members_section(
             "days_remaining_stage_2_grace": days_s2_grace,
             "last_active": _iso_or_none(last_active),
             "stats": {
-                "messages": int(data.get("message_count") or 0),
-                "reactions": int(data.get("reaction_count") or 0),
+                "messages": int(data["message_count"]),
+                "reactions": int(data["reaction_count"]),
                 "voice_minutes": round(voice_mins, 1),
             },
         })
@@ -243,7 +243,7 @@ def build_games_section(
         game_players.append({
             "user_id": uid,
             "display_name": _resolve_member_name(guild, uid),
-            "minutes": round(float(row["total_minutes"] or 0.0), 1),
+            "minutes": round(float(row["total_minutes"]), 1),
             "last_played": _iso_or_none(row["last_played"]),
         })
 
@@ -259,8 +259,8 @@ def build_games_section(
     monthly_out = [
         {
             "name": row["display_name"],
-            "players": int(row["user_count"] or 0),
-            "total_minutes": round(float(row["total_minutes"] or 0.0), 1),
+            "players": int(row["user_count"]),
+            "total_minutes": round(float(row["total_minutes"]), 1),
         }
         for row in monthly_stats
     ]
@@ -268,8 +268,8 @@ def build_games_section(
     alltime_out = [
         {
             "name": row["display_name"],
-            "players": int(row["user_count"] or 0),
-            "total_minutes": round(float(row["total_minutes"] or 0.0), 1),
+            "players": int(row["user_count"]),
+            "total_minutes": round(float(row["total_minutes"]), 1),
             "top_players": players_by_game.get(row["display_name"], []),
         }
         for row in alltime_stats
@@ -305,7 +305,7 @@ def build_logs_section(
             "display_name": _resolve_member_name(guild, user_id),
             "channel_id": channel_id,
             "channel_name": ch.name if ch else None,
-            "duration_minutes": round(float(duration or 0.0), 1),
+            "duration_minutes": round(float(duration), 1),
             "detail": detail,
         })
 
@@ -384,7 +384,11 @@ class ServerExporter:
             return _GuildExportSnapshot(guild), payload, include, {}, {}, now
 
         if "members" in include and self.activity_buffer is not None and self.activity_buffer.has_pending:
-            await self.activity_buffer.flush()
+            flushed = await self.activity_buffer.flush()
+            if not flushed:
+                raise RuntimeError(f"Failed to flush pending activity buffer before exporting guild={guild.id}")
+
+        log.info(f"Building server export: guild={guild.id}, section={section}, days={days}")
 
         # Fetch all needed database datasets concurrently across requested sections.
         tasks: dict[str, Any] = {}
@@ -502,7 +506,7 @@ class ServerExporter:
         guild_snap, payload, include, results, active_sessions, now = await self._prepare_export_inputs(
             guild, section=section, days=days
         )
-        return await asyncio.to_thread(
+        payload_out, json_text = await asyncio.to_thread(
             self._assemble_and_serialize,
             guild_snap,
             payload,
@@ -511,6 +515,11 @@ class ServerExporter:
             active_sessions,
             now,
         )
+        log.debug(
+            f"Completed server export: guild={guild.id}, section={section}, "
+            f"summary={payload_out['meta']['summary']}"
+        )
+        return payload_out, json_text
 
     @staticmethod
     def to_json_text(payload: dict[str, Any]) -> str:

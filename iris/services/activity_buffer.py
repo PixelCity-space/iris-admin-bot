@@ -107,13 +107,36 @@ class PendingReactionLog:
         )
 
 
+def _summarize_buffer_context(
+    user_batch: dict[tuple[int, int], PendingUserActivity],
+    daily_batch: dict[tuple[int, int, int, datetime.date], PendingDailyActivity],
+    rx_batch: list[PendingReactionLog],
+) -> str:
+    guild_ids: set[int] = set()
+    user_ids: set[int] = set()
+    for e in user_batch.values():
+        guild_ids.add(e.guild_id)
+        user_ids.add(e.user_id)
+    for d in daily_batch.values():
+        guild_ids.add(d.guild_id)
+        user_ids.add(d.user_id)
+    for r in rx_batch:
+        guild_ids.add(r.guild_id)
+        user_ids.add(r.user_id)
+    return f"guilds={sorted(guild_ids)[:5]}, sample_users={sorted(user_ids)[:5]}"
+
+
 def _evict_oldest_dict_entries(mapping: dict[Any, Any], limit: int, label: str) -> None:
     if len(mapping) <= limit:
         return
     dropped = len(mapping) - limit
-    for old_key in list(mapping.keys())[:dropped]:
+    evicted_keys = list(mapping.keys())[:dropped]
+    for old_key in evicted_keys:
         mapping.pop(old_key, None)
-    log.error(f"{label} exceeded {limit} after flush failure; dropped {dropped} oldest entries.")
+    log.error(
+        f"{label} exceeded {limit} after flush failure; dropped {dropped} oldest entries "
+        f"(sample_keys={evicted_keys[:5]})."
+    )
 
 
 class ActivityBuffer:
@@ -258,7 +281,7 @@ class ActivityBuffer:
             )
             bucket["messages"] += entry.messages
             bucket["reactions"] += entry.reactions
-            bucket["media"] = bucket.get("media", 0) + entry.media_count
+            bucket["media"] += entry.media_count
             bucket["points"] += entry.points
 
     def _restore_failed_batch(
@@ -285,10 +308,13 @@ class ActivityBuffer:
         restored_rx = rx_batch + self.reaction_logs
         if len(restored_rx) > _MAX_PENDING_ACTIVITY_EVENTS:
             dropped_rx = len(restored_rx) - _MAX_PENDING_ACTIVITY_EVENTS
+            dropped_slice = restored_rx[:dropped_rx]
             restored_rx = restored_rx[dropped_rx:]
             log.error(
                 f"Reaction history buffer exceeded {_MAX_PENDING_ACTIVITY_EVENTS} after flush failure; "
-                f"dropped {dropped_rx} oldest reaction logs."
+                f"dropped {dropped_rx} oldest reaction logs "
+                f"(guilds={sorted({r.guild_id for r in dropped_slice})[:5]}, "
+                f"sample_msgs={[r.message_id for r in dropped_slice[:5]]})."
             )
         self.reaction_logs = restored_rx
         self._event_count += prev_count
@@ -296,12 +322,12 @@ class ActivityBuffer:
         _evict_oldest_dict_entries(self.user_updates, _MAX_PENDING_ACTIVITY_EVENTS, "Activity user buffer")
         _evict_oldest_dict_entries(self.daily_updates, _MAX_PENDING_ACTIVITY_EVENTS, "Activity daily buffer")
 
-    async def flush(self) -> None:
+    async def flush(self) -> bool:
         """Flush coalesced message, reaction, and interaction increments to PostgreSQL."""
         async with self._flush_lock:
             if not self.has_pending:
                 self._event_count = 0
-                return
+                return True
             user_batch = dict(self.user_updates)
             daily_batch = dict(self.daily_updates)
             rx_batch = self.reaction_logs
@@ -321,17 +347,22 @@ class ActivityBuffer:
                     f"Flushed {prev_count} buffered activity events "
                     f"(users={len(user_batch)}, daily={len(daily_batch)}, rx_logs={len(rx_batch)})."
                 )
+                return True
             except (asyncpg.DataError, asyncpg.IntegrityConstraintViolationError) as e:
+                ctx = _summarize_buffer_context(user_batch, daily_batch, rx_batch)
                 log.error(
                     f"Dropping non-transient invalid activity batch of {prev_count} events "
-                    f"(users={len(user_batch)}, daily={len(daily_batch)}, rx_logs={len(rx_batch)}): "
+                    f"(users={len(user_batch)}, daily={len(daily_batch)}, rx_logs={len(rx_batch)}, {ctx}): "
                     f"{type(e).__name__}: {e}",
                     exc_info=True,
                 )
+                return False
             except (asyncpg.PostgresError, OSError, TimeoutError, RuntimeError) as e:
+                ctx = _summarize_buffer_context(user_batch, daily_batch, rx_batch)
                 self._restore_failed_batch(user_batch, daily_batch, rx_batch, prev_count)
                 log.error(
-                    f"Error flushing {prev_count} buffered activity events (re-queued): "
+                    f"Error flushing {prev_count} buffered activity events (re-queued, {ctx}): "
                     f"{type(e).__name__}: {e}",
                     exc_info=True,
                 )
+                return False

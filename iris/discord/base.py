@@ -18,7 +18,12 @@ async def send_interaction_error(interaction: discord.Interaction, message: str,
         else:
             await interaction.response.send_message(message, ephemeral=True)
     except discord.HTTPException as resp_err:
-        log.warning(f"Failed to send error response for {context}: {resp_err}")
+        log.warning(
+            f"Failed to send error response for {context} "
+            f"(guild={interaction.guild_id}, channel={interaction.channel_id}, "
+            f"user={interaction.user.id}, interaction={interaction.id}): {resp_err}",
+            exc_info=True,
+        )
 
 
 def log_task_error(task_name: str, error: BaseException) -> None:

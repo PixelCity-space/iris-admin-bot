@@ -110,7 +110,11 @@ class IrisBot(commands.Bot):
             try:
                 await ctx.send(Messages.ERR_GENERIC.format(e=orig))
             except discord.HTTPException as resp_err:
-                log.warning(f"Failed to send prefix command error response for '{ctx.command}': {resp_err}")
+                log.warning(
+                    f"Failed to send prefix command error response for '{ctx.command}' "
+                    f"(guild={getattr(ctx.guild, 'id', 'DM')}, user={ctx.author.id}): {resp_err}",
+                    exc_info=True,
+                )
 
     async def close(self):
         try:

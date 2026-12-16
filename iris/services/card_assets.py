@@ -32,8 +32,8 @@ def _normalize_avatar_url(avatar_url: str, size: int = 256) -> str:
         qs["size"] = [str(size)]
         new_query = urlencode(qs, doseq=True)
         return urlunparse(parsed._replace(query=new_query))
-    except (ValueError, TypeError, AttributeError) as e:
-        log.warning(f"Could not normalize avatar URL '{avatar_url}': {type(e).__name__}: {e}")
+    except ValueError as e:
+        log.warning(f"Could not normalize avatar URL '{avatar_url}': {type(e).__name__}: {e}", exc_info=True)
         return avatar_url
 
 
@@ -103,7 +103,7 @@ def _read_local_image(path_str: str) -> bytes | None:
                         _LOCAL_IMAGE_CACHE.popitem(last=False)
                 return data
             except OSError as e:
-                log.error(f"Failed to read local image {candidate}: {e}")
+                log.error(f"Failed to read local image {candidate}: {e}", exc_info=True)
                 return None
     log.warning(f"Local background image not found: {path_str}")
     return None
@@ -127,7 +127,7 @@ async def get_welcome_card(
         bg_choice = str(random.choice(bg_urls)).strip()
         if is_hex_color(bg_choice):
             color_str = bg_choice if bg_choice.startswith("#") else f"#{bg_choice}"
-            solid_color_rgba = hex_to_rgba(color_str, (40, 40, 40, 255))
+            solid_color_rgba = hex_to_rgba(color_str)
         elif bg_choice.startswith(("http://", "https://")):
             bg_cache_id = bg_choice
             bg_coro = fetch_image(bg_choice, session=session, use_cache=True)

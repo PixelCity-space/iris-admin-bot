@@ -186,8 +186,8 @@ def build_archived_log_card(
             avatar_url = user.display_avatar.url
         else:
             actor_name = f"@{username}"
-        if uid is not None:
-            footer_text = Messages.LOG_FOOTER_USER_ID.format(id=int(uid))
+    if uid is not None:
+        footer_text = Messages.LOG_FOOTER_USER_ID.format(id=int(uid))
     elif fallback_message_id is not None:
         footer_text = Messages.LOG_FOOTER_MSG_ID.format(id=fallback_message_id)
 

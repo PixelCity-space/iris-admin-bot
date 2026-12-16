@@ -2,7 +2,7 @@
 
 import datetime
 
-from iris.db.base import BaseRepository
+from iris.db.base import BaseRepository, require_positive_int
 from iris.utils import to_naive_utc, utc_now, utc_today
 
 
@@ -165,6 +165,7 @@ class GamesRepository(BaseRepository):
             """, uids, gids, role_names, nows, bot_flags)
 
     async def get_inactive_games(self, guild_id: int, days: int) -> list[tuple[int, str]]:
+        days = require_positive_int(days, "days")
         cutoff = to_naive_utc(utc_now() - datetime.timedelta(days=days))
         async with self.pool.acquire() as conn:
             rows = await conn.fetch("""

@@ -58,11 +58,11 @@ class ActivityProcessor:
         return any(pattern.search(content) for pattern in cls._get_media_patterns())
 
     @classmethod
-    def extract_message_content(cls, message: discord.Message | None) -> str:
+    def extract_message_content(cls, message: discord.Message) -> str:
         """Return message text, falling back to forwarded message_snapshots when content is empty."""
-        if not message:
-            return ""
-        content = getattr(message, "content", "") or ""
+        if message is None:
+            raise ValueError("extract_message_content requires a non-None discord.Message")
+        content = message.content or ""
         if content.strip():
             return content
         snapshots = getattr(message, "message_snapshots", None) or ()
@@ -74,12 +74,12 @@ class ActivityProcessor:
         return "\n".join(p for p in snap_parts if p)
 
     @classmethod
-    def is_media(cls, message: discord.Message | None) -> bool:
-        if not message:
-            return False
-        if getattr(message, "attachments", None):
+    def is_media(cls, message: discord.Message) -> bool:
+        if message is None:
+            raise ValueError("is_media requires a non-None discord.Message")
+        if message.attachments:
             return True
-        if cls.contains_media(getattr(message, "content", "") or ""):
+        if cls.contains_media(message.content or ""):
             return True
         for snap in getattr(message, "message_snapshots", None) or ():
             if getattr(snap, "attachments", None):

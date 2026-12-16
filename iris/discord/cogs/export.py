@@ -18,7 +18,7 @@ class ExportCog(commands.Cog):
         self.exporter = ServerExporter(
             bot.db,
             bot.voice_tracker,
-            activity_buffer=getattr(getattr(bot, "activity_tracker", None), "buffer", None),
+            activity_buffer=bot.activity_tracker.buffer,
         )
 
     @staticmethod
@@ -124,7 +124,11 @@ class ExportCog(commands.Cog):
             )
             await interaction.followup.send(embed=embed, file=file, ephemeral=True)
         except Exception as e:
-            log.error(f"Error in /export command (section={section}): {e}", exc_info=True)
+            log.error(
+                f"Error in /export command (section={section}, days={days}, guild={guild.id}, "
+                f"user={interaction.user.id}): {e}",
+                exc_info=True,
+            )
             await send_interaction_error(interaction, get_feedback("ERR_GENERIC", e=e), context=f"/export (section={section})")
 
 

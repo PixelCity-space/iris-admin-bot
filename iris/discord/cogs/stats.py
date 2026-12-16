@@ -44,7 +44,11 @@ class StatsCog(commands.Cog):
             view = ModernLeaderboardView(top_10, timeframe, guild)
             await interaction.followup.send(view=view, ephemeral=True)
         except Exception as e:
-            log.error(f"Error in /top command (timeframe={timeframe}, guild={interaction.guild_id}): {e}", exc_info=True)
+            log.error(
+                f"Error in /top command (timeframe={timeframe}, guild={interaction.guild_id}, "
+                f"channel={interaction.channel_id}, user={interaction.user.id}): {e}",
+                exc_info=True,
+            )
             await send_interaction_error(interaction, Messages.ERR_STATS_LOAD.format(e=e), context="/top")
 
     async def _prepare_profile(self, interaction, target_user, main_id, timeframe="me"):
@@ -119,7 +123,13 @@ class StatsCog(commands.Cog):
             return
         target = interaction.user
         main_id = Config.get_main_id(target.id)
-        main_member = guild.get_member(main_id) or target
+        resolved_main = guild.get_member(main_id)
+        if resolved_main is None and main_id != target.id:
+            log.warning(
+                f"/me lookup: linked main={main_id} not found in guild={guild.id}; "
+                f"displaying profile using alt={target.id}."
+            )
+        main_member = resolved_main or target
         await interaction.response.defer(ephemeral=True)
         try:
             log.debug(f"/me invoked by {target.id} (main={main_id}) in guild={guild.id}")
@@ -154,7 +164,18 @@ class StatsCog(commands.Cog):
             return
 
         parts = custom_id.split(":")
-        action = parts[2] if len(parts) >= 3 else parts[1]
+        if len(parts) != 3:
+            log.warning(
+                f"Malformed stats component custom_id {custom_id!r} "
+                f"(guild={interaction.guild_id}, user={interaction.user.id})."
+            )
+            await send_interaction_error(
+                interaction,
+                Messages.ERR_STATS_LOAD.format(e=f"Invalid component ID: {custom_id}"),
+                context=f"stats component '{custom_id}'",
+            )
+            return
+        action = parts[2]
 
         try:
             if action in ("weekly", "monthly", "alltime"):
@@ -168,9 +189,16 @@ class StatsCog(commands.Cog):
             if action == "show_me":
                 await interaction.response.defer(ephemeral=True)
                 main_id = Config.get_main_id(interaction.user.id)
-                main_member = guild.get_member(main_id) or interaction.user
+                resolved_main = guild.get_member(main_id)
+                if resolved_main is None and main_id != interaction.user.id:
+                    log.warning(
+                        f"show_me lookup: linked main={main_id} not found in guild={guild.id}; "
+                        f"displaying profile using alt={interaction.user.id}."
+                    )
+                main_member = resolved_main or interaction.user
                 view, chart_file = await self._prepare_profile(interaction, main_member, main_id)
                 if not view:
+                    log.debug(f"show_me returned no activity data for main={main_id} in guild={guild.id}")
                     await interaction.followup.send(Messages.ERR_NO_DATA_PERIOD, ephemeral=True)
                     return
                 if chart_file:
@@ -186,7 +214,12 @@ class StatsCog(commands.Cog):
                 context=f"stats component '{custom_id}'",
             )
         except Exception as e:
-            log.error(f"Error handling stats component '{custom_id}': {e}", exc_info=True)
+            log.error(
+                f"Error handling stats component '{custom_id}' (guild={interaction.guild_id}, "
+                f"channel={interaction.channel_id}, user={interaction.user.id}, "
+                f"msg={getattr(getattr(interaction, 'message', None), 'id', None)}): {e}",
+                exc_info=True,
+            )
             await send_interaction_error(
                 interaction,
                 Messages.ERR_STATS_LOAD.format(e=e),

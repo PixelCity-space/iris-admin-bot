@@ -102,8 +102,10 @@ def get_available_keys() -> set[str]:
 
 def set_language(lang_code: str) -> None:
     global _current_lang
+    if not _translations:
+        load_locales()
     normalized = lang_code.lower()
-    if _translations and normalized not in _translations:
+    if normalized not in _translations:
         raise ValueError(
             f"Language '{lang_code}' not found in loaded locales ({sorted(_translations.keys())})"
         )

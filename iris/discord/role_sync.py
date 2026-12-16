@@ -18,34 +18,44 @@ def _preflight_can_edit_roles(
     guild = getattr(member, "guild", None)
     bot_member = getattr(guild, "me", None)
     guild_name = guild.name if guild is not None else "<no guild>"
+    guild_id = getattr(guild, "id", None)
     if bot_member is None:
         log.warning(
             f"Skipped {role_label} [{role_desc}] for {member.display_name} ({member.id}) "
-            f"in {guild_name}: guild.me not cached for permission preflight."
+            f"in {guild_name} ({guild_id}): guild.me not cached for permission preflight."
         )
         return False
 
     perms = getattr(bot_member, "guild_permissions", None)
-    if perms is not None and not perms.manage_roles:
+    if perms is None or not perms.manage_roles:
         log.warning(
             f"Forbidden: Could not update {role_label} [{role_desc}] for "
-            f"{member.display_name} ({member.id}) in {guild_name}: Missing manage_roles."
+            f"{member.display_name} ({member.id}) in {guild_name} ({guild_id}): "
+            f"{'guild_permissions unavailable' if perms is None else 'Missing manage_roles'}."
         )
         return False
 
     bot_top = getattr(bot_member, "top_role", None)
     is_guild_owner = getattr(guild, "owner_id", None) == getattr(bot_member, "id", -1)
+    if bot_top is None and not is_guild_owner:
+        log.warning(
+            f"Skipped {role_label} [{role_desc}] for {member.display_name} ({member.id}) "
+            f"in {guild_name} ({guild_id}): bot top_role unavailable for hierarchy preflight."
+        )
+        return False
+
     for role in roles:
         if getattr(role, "managed", False):
             log.warning(
                 f"Forbidden: Could not update {role_label} [{role_desc}] for "
-                f"{member.display_name} ({member.id}) in {guild_name}: Role '{role.name}' ({role.id}) is managed."
+                f"{member.display_name} ({member.id}) in {guild_name} ({guild_id}): "
+                f"Role '{role.name}' ({role.id}) is managed."
             )
             return False
-        if bot_top is not None and not is_guild_owner and getattr(role, "position", 0) >= bot_top.position:
+        if not is_guild_owner and bot_top is not None and role.position >= bot_top.position:
             log.warning(
                 f"Forbidden: Could not update {role_label} [{role_desc}] for "
-                f"{member.display_name} ({member.id}) in {guild_name}: "
+                f"{member.display_name} ({member.id}) in {guild_name} ({guild_id}): "
                 f"Role '{role.name}' ({role.id}) hierarchy >= bot top role."
             )
             return False
@@ -66,12 +76,12 @@ async def _restore_removed_roles(
         await member.add_roles(*removed_roles)
         log.info(
             f"Rolled back removed {role_label} [{restored_desc}] for "
-            f"{member.display_name} ({member.id}) in {member.guild.name}."
+            f"{member.display_name} ({member.id}) in {member.guild.name} ({member.guild.id})."
         )
     except (discord.Forbidden, discord.HTTPException) as rb_err:
         log.error(
             f"Rollback failed for {role_label} [{restored_desc}] on "
-            f"{member.display_name} ({member.id}) in {member.guild.name}: {rb_err}",
+            f"{member.display_name} ({member.id}) in {member.guild.name} ({member.guild.id}): {rb_err}",
             exc_info=True,
         )
 
@@ -103,7 +113,7 @@ async def safe_edit_member_roles(
     except discord.Forbidden:
         log.warning(
             f"Forbidden: Could not update {role_label} [{role_desc}] for "
-            f"{member.display_name} ({member.id}) in {member.guild.name}."
+            f"{member.display_name} ({member.id}) in {member.guild.name} ({member.guild.id})."
         )
         if removed_ok:
             await _restore_removed_roles(member, remove, role_label=role_label)
@@ -111,7 +121,7 @@ async def safe_edit_member_roles(
     except discord.HTTPException as e:
         log.error(
             f"HTTP error updating {role_label} [{role_desc}] for "
-            f"{member.display_name} ({member.id}) in {member.guild.name}: {e}",
+            f"{member.display_name} ({member.id}) in {member.guild.name} ({member.guild.id}): {e}",
             exc_info=True,
         )
         if removed_ok:

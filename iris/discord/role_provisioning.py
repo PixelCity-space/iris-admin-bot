@@ -19,11 +19,21 @@ def get_protected_role_ids(guild: discord.Guild) -> set[int]:
         Config.ELITE_EXCLUDE_ROLE_ID,
     }
     protected.update(Config.BASIC_MEMBER_EXCLUDED_ROLES)
-    for panel in Config.REACTION_ROLES:
+    for idx, panel in enumerate(Config.REACTION_ROLES):
         if not isinstance(panel, dict):
+            log.warning(f"Skipping malformed Config.REACTION_ROLES[{idx}] ({type(panel).__name__}) in protected-role scan.")
             continue
-        for mapping in panel.get("mappings", ()):
-            if isinstance(mapping, dict) and mapping.get("role_id"):
+        mappings = panel.get("mappings")
+        if mappings is None:
+            continue
+        if not isinstance(mappings, list):
+            log.warning(f"Skipping malformed mappings in Config.REACTION_ROLES[{idx}] ({type(mappings).__name__}).")
+            continue
+        for m_idx, mapping in enumerate(mappings):
+            if not isinstance(mapping, dict):
+                log.warning(f"Skipping malformed mapping Config.REACTION_ROLES[{idx}].mappings[{m_idx}].")
+                continue
+            if mapping.get("role_id"):
                 protected.add(int(mapping["role_id"]))
     protected.discard(0)
     return protected
@@ -36,11 +46,18 @@ async def delete_retired_role(role: discord.Role, reason: str, *, role_label: st
         return
     try:
         await role.delete(reason=reason)
-        log.info(f"Deleted retired {role_label} '{role.name}' ({role.id}) in {role.guild.name}: {reason}")
+        log.info(f"Deleted retired {role_label} '{role.name}' ({role.id}) in {role.guild.name} ({role.guild.id}): {reason}")
     except discord.Forbidden:
-        log.warning(f"Forbidden: Could not delete retired {role_label} '{role.name}' ({role.id}) in {role.guild.name}.")
+        log.warning(
+            f"Forbidden: Could not delete retired {role_label} '{role.name}' ({role.id}) "
+            f"in {role.guild.name} ({role.guild.id})."
+        )
     except discord.HTTPException as e:
-        log.warning(f"HTTP error deleting retired {role_label} '{role.name}' ({role.id}): {e}")
+        log.warning(
+            f"HTTP error deleting retired {role_label} '{role.name}' ({role.id}) "
+            f"in {role.guild.name} ({role.guild.id}): {e}",
+            exc_info=True,
+        )
 
 
 def _can_adopt_role(candidate: discord.Role | None, claimed: set[int], protected: set[int]) -> bool:
@@ -102,11 +119,14 @@ async def ensure_guild_role(
                 if old_name != name and roles_by_name.get(old_name) is role:
                     roles_by_name.pop(old_name, None)
                 roles_by_name[name] = role
-                log.info(f"Synchronized {role_label}: {old_name} -> {name} (ID: {role.id})")
+                log.info(f"Synchronized {role_label}: {old_name} -> {name} (ID: {role.id}) in {guild.name} ({guild.id})")
             except discord.Forbidden:
-                log.warning(f"Forbidden: Could not update {role_label} '{old_name}' ({role.id}) in {guild.name}.")
+                log.warning(f"Forbidden: Could not update {role_label} '{old_name}' ({role.id}) in {guild.name} ({guild.id}).")
             except discord.HTTPException as e:
-                log.warning(f"HTTP error updating {role_label} '{old_name}' ({role.id}): {e}")
+                log.warning(
+                    f"HTTP error updating {role_label} '{old_name}' ({role.id}) in {guild.name} ({guild.id}): {e}",
+                    exc_info=True,
+                )
         return role
 
     try:
@@ -116,12 +136,15 @@ async def ensure_guild_role(
             reason=create_reason,
         )
         roles_by_name[role.name] = role
-        log.info(f"Created {role_label}: {name} (ID: {role.id})")
+        log.info(f"Created {role_label}: {name} (ID: {role.id}) in {guild.name} ({guild.id})")
         return role
     except discord.Forbidden:
-        log.error(f"Failed to create {role_label} '{name}' in {guild.name}: Missing permissions.")
+        log.error(f"Failed to create {role_label} '{name}' in {guild.name} ({guild.id}): Missing permissions.")
     except discord.HTTPException as e:
-        log.error(f"HTTP error creating {role_label} '{name}' in {guild.name}: {e}")
+        log.error(
+            f"HTTP error creating {role_label} '{name}' in {guild.name} ({guild.id}): {e}",
+            exc_info=True,
+        )
     return None
 
 _MANAGED_ROLE_SYNC_SPECS = (
@@ -133,8 +156,11 @@ _MANAGED_ROLE_SYNC_SPECS = (
 
 async def sync_managed_system_roles(guild: discord.Guild) -> None:
     """Non-destructively sync stage_1/stage_2/basic_member roles (edit/create only, never delete)."""
-    role_sync = getattr(Config, "ROLE_SYNC", {})
-    if not isinstance(role_sync, dict) or not role_sync:
+    role_sync = Config.ROLE_SYNC
+    if not isinstance(role_sync, dict):
+        raise TypeError(f"Config.ROLE_SYNC must be a dict, got {type(role_sync).__name__}")
+    if not role_sync:
+        log.debug(f"Managed system role sync skipped in {guild.name} ({guild.id}): role_sync is empty.")
         return
 
     roles_by_name = {r.name: r for r in guild.roles}
@@ -156,8 +182,8 @@ async def sync_managed_system_roles(guild: discord.Guild) -> None:
             log.warning(f"Skipping role_sync.{key} in {guild.name}: enabled entry is missing 'name'.")
             continue
 
-        has_color = "color" in spec and spec["color"] is not None
-        color_int = parse_color(spec.get("color"), default=0x99AAB5) if has_color else None
+        has_color = "color" in spec and spec["color"] not in (None, "")
+        color_int = parse_color(spec["color"]) if has_color else None
         cfg_role_id = int(getattr(Config, attr_name, 0) or 0)
 
         role = await ensure_guild_role(
@@ -210,7 +236,7 @@ async def sync_elite_roles(guild: discord.Guild, elites_repo) -> dict[str, int]:
 
     for key, data in active_entries.items():
         name = data.get("name", key)
-        color_int = parse_color(data.get("color", "0xFFFFFF"), default=0xFFFFFF)
+        color_int = parse_color(data.get("color") or "0xFFFFFF")
         cfg_role_id = int(data.get("role_id") or 0)
         db_role_id = db_states.get(key, 0)
         prev_names = [str(p) for p in data.get("previous_names", ()) if p]
@@ -263,8 +289,12 @@ async def sync_elite_roles(guild: discord.Guild, elites_repo) -> dict[str, int]:
                 if old_role is not None:
                     roles_to_delete[old_role.id] = (old_role, f"Replaced elite role for '{old_key}'")
 
-    for retired_name in role_configs.get("retired_names", ()):
+    for idx, retired_name in enumerate(role_configs.get("retired_names", ())):
         if not isinstance(retired_name, str) or not retired_name:
+            log.warning(
+                f"Ignoring invalid retired_names[{idx}] entry ({retired_name!r}) in elites config "
+                f"for {guild.name} ({guild.id})."
+            )
             continue
         candidate = roles_by_name.get(retired_name)
         if candidate is not None and candidate.id not in active_role_ids and candidate.id not in protected_ids:

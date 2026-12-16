@@ -2,7 +2,6 @@
 
 import datetime
 
-from iris.config import log
 from iris.db.base import BaseRepository
 from iris.utils import to_naive_utc, utc_now
 
@@ -149,7 +148,11 @@ class ArchiveRepository(BaseRepository):
             }
 
     async def prune_database(self, retention_days: int | None = None) -> int:
-        if not retention_days or retention_days <= 0:
+        if retention_days is None:
+            return 0
+        if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days < 0:
+            raise ValueError(f"retention_days must be a non-negative integer, got {retention_days!r}")
+        if retention_days == 0:
             return 0
         cutoff_date = to_naive_utc(utc_now() - datetime.timedelta(days=retention_days))
         total_deleted = 0
@@ -162,9 +165,10 @@ class ArchiveRepository(BaseRepository):
                 )
                 try:
                     batch_deleted = int(res.split(" ")[1])
-                except (IndexError, ValueError):
-                    log.warning(f"Unexpected DELETE status from prune_database: {res!r}")
-                    return total_deleted
+                except (IndexError, ValueError, AttributeError) as e:
+                    if total_deleted > 0:
+                        self._notify_domain_mutated("archive", 0)
+                    raise RuntimeError(f"Unexpected DELETE status from prune_database: {res!r}") from e
                 total_deleted += batch_deleted
                 if batch_deleted < _PRUNE_BATCH_SIZE:
                     if total_deleted > 0:

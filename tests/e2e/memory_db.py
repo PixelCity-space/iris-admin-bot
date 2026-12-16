@@ -18,6 +18,7 @@ _DT_COLUMNS = {
     "timestamp",
     "last_played",
     "started_at",
+    "applied_at",
 }
 _DATE_COLUMNS = {"win_date", "date", "MAX(win_date)"}
 
@@ -144,6 +145,9 @@ def _translate_sql(sql: str, args: tuple[Any, ...], sqlite_conn: sqlite3.Connect
     """Translate PostgreSQL SQL and $N positional args to SQLite SQL + ? params."""
     s = sql.strip()
 
+    if re.match(r"^\s*SELECT\s+pg_advisory_(?:lock|unlock)\s*\(", s, re.I):
+        return None, []
+
     alter_match = _ALTER_ADD_COL_IF_NOT_EXISTS_RE.match(s)
     if alter_match:
         table, col, rest = alter_match.groups()
@@ -227,6 +231,30 @@ class InMemoryConnection:
 
     def __init__(self, conn: sqlite3.Connection):
         self._conn = conn
+        self._tx_depth = 0
+
+    def _maybe_commit(self) -> None:
+        if self._tx_depth == 0:
+            self._conn.commit()
+
+    @asynccontextmanager
+    async def transaction(self):
+        sp = f"iris_sp_{self._tx_depth}"
+        self._tx_depth += 1
+        self._conn.execute(f"SAVEPOINT {sp}")
+        try:
+            yield
+        except BaseException:
+            self._conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+            self._conn.execute(f"RELEASE SAVEPOINT {sp}")
+            self._tx_depth -= 1
+            if self._tx_depth == 0 and self._conn.in_transaction:
+                self._conn.rollback()
+            raise
+        else:
+            self._conn.execute(f"RELEASE SAVEPOINT {sp}")
+            self._tx_depth -= 1
+            self._maybe_commit()
 
     async def execute(self, sql: str, *args) -> str:
         unnest_match = _UNNEST_INSERT_RE.match(sql)
@@ -243,7 +271,7 @@ class InMemoryConnection:
                 translated, params = _translate_sql(single_sql, row, self._conn)
                 if translated:
                     self._conn.execute(translated, params)
-            self._conn.commit()
+            self._maybe_commit()
             return f"INSERT 0 {row_count}"
 
         dml_ctes = _extract_dml_cte_statements(sql)
@@ -252,14 +280,14 @@ class InMemoryConnection:
                 translated, params = _translate_sql(stmt, args, self._conn)
                 if translated:
                     self._conn.execute(translated, params)
-            self._conn.commit()
+            self._maybe_commit()
             return "SELECT 1"
 
         translated, params = _translate_sql(sql, args, self._conn)
         if translated is None:
             return "OK"
         cur = self._conn.execute(translated, params)
-        self._conn.commit()
+        self._maybe_commit()
         if translated.lstrip().upper().startswith("DELETE"):
             return f"DELETE {cur.rowcount}"
         return f"OK {cur.rowcount}"
@@ -269,7 +297,7 @@ class InMemoryConnection:
             translated, params = _translate_sql(sql, rec, self._conn)
             if translated:
                 self._conn.execute(translated, params)
-        self._conn.commit()
+        self._maybe_commit()
 
     async def fetch(self, sql: str, *args) -> list[InMemoryRecord]:
         unnest_del_match = _UNNEST_DELETE_RE.match(sql)
@@ -301,7 +329,7 @@ class InMemoryConnection:
         cur = self._conn.execute(translated, params)
         cols = [desc[0] for desc in cur.description] if cur.description else []
         rows = [InMemoryRecord(cols, row) for row in cur.fetchall()]
-        self._conn.commit()
+        self._maybe_commit()
         return rows
 
     async def fetchrow(self, sql: str, *args) -> InMemoryRecord | None:

@@ -7,7 +7,7 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, log
-from iris.discord.base import TRANSIENT_TASK_ERRORS, log_task_error
+from iris.discord.base import NON_TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error
 from iris.discord.role_provisioning import sync_managed_system_roles
 from iris.services.activity_buffer import ActivityBuffer
 from iris.services.notifications import NotificationService
@@ -51,6 +51,8 @@ class EventsCog(commands.Cog):
         try:
             if self.activity_tracker.buffer.has_pending:
                 await self.activity_tracker.buffer.flush()
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
         except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in flush_activity_loop: {e}", exc_info=True)
 
@@ -84,6 +86,8 @@ class EventsCog(commands.Cog):
                 self.tracker.sync_guild_games_on_ready(guild, human_members),
                 self.voice_tracker.reconcile_guild_on_ready(guild, human_members, db_sessions, now),
             )
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
         except TRANSIENT_TASK_ERRORS as e:
             log.error(
                 f"Error reconciling game/voice state on ready for {guild.name} ({guild.id}): "
@@ -129,13 +133,16 @@ class EventsCog(commands.Cog):
         try:
             await self.tracker.handle_presence_update(before, after)
         except Exception as e:
-            log.error(f"Error in on_presence_update for {after.id}: {e}", exc_info=True)
+            log.error(
+                f"Error in on_presence_update for {after.id} (guild={getattr(after.guild, 'id', None)}): {e}",
+                exc_info=True,
+            )
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
         if member.bot:
             return
-        log.info(f"Member joined: {member} (ID: {member.id})")
+        log.info(f"Member joined: {member} (ID: {member.id}, guild={member.guild.id})")
         try:
             main_id = Config.get_main_id(member.id)
             await asyncio.gather(
@@ -146,13 +153,13 @@ class EventsCog(commands.Cog):
             session = getattr(self.bot, "http_session", None)
             await NotificationService.send_notification(member, Config.WELCOME, session=session)
         except Exception as e:
-            log.error(f"Error in on_member_join for {member.id}: {e}", exc_info=True)
+            log.error(f"Error in on_member_join for {member.id} (guild={member.guild.id}): {e}", exc_info=True)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
         if member.bot:
             return
-        log.info(f"Member left: {member} (ID: {member.id})")
+        log.info(f"Member left: {member} (ID: {member.id}, guild={member.guild.id})")
         try:
             await self.tracker.handle_member_remove(member)
             main_id = Config.get_main_id(member.id)
@@ -161,14 +168,19 @@ class EventsCog(commands.Cog):
             session = getattr(self.bot, "http_session", None)
             await NotificationService.send_notification(member, Config.LEAVE, session=session)
         except Exception as e:
-            log.error(f"Error in on_member_remove for {member.id}: {e}", exc_info=True)
+            log.error(f"Error in on_member_remove for {member.id} (guild={member.guild.id}): {e}", exc_info=True)
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member, before, after):
         try:
             await self.voice_tracker.handle_voice_state_update(member, before, after)
         except Exception as e:
-            log.error(f"Error in on_voice_state_update for {member.id}: {e}", exc_info=True)
+            log.error(
+                f"Error in on_voice_state_update for {member.id} (guild={member.guild.id}, "
+                f"before_ch={getattr(before.channel, 'id', None)}, "
+                f"after_ch={getattr(after.channel, 'id', None)}): {e}",
+                exc_info=True,
+            )
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload):
@@ -186,6 +198,8 @@ class EventsCog(commands.Cog):
     async def check_inactivity_task(self):
         try:
             await self.inactivity.run_inactivity_check(self.bot.guilds)
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
         except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in check_inactivity_task: {e}", exc_info=True)
 
@@ -201,6 +215,8 @@ class EventsCog(commands.Cog):
     async def cleanup_inactive_roles_task(self):
         try:
             await self.tracker.cleanup_inactive_roles(self.bot)
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
         except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in cleanup_inactive_roles_task: {e}", exc_info=True)
 

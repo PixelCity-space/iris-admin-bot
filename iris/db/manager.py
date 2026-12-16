@@ -45,15 +45,19 @@ class DBManager:
         self.stats = StatsRepository(self._get_pool)
 
     def get_epoch(self, domain: str, guild_id: int) -> int:
+        if domain not in self._epochs:
+            raise ValueError(f"Unknown DB cache epoch domain: {domain!r}")
         if domain == "archive":
             return self._epochs["archive"].get(guild_id, 0) + self._global_archive_epoch
-        return self._epochs.get(domain, {}).get(guild_id, 0)
+        return self._epochs[domain].get(guild_id, 0)
 
     def bump_epoch(self, domain: str, guild_id: int) -> None:
+        if domain not in self._epochs:
+            raise ValueError(f"Unknown DB cache epoch domain: {domain!r}")
         if domain == "archive" and guild_id == 0:
             self._global_archive_epoch += 1
             return
-        bucket = self._epochs.setdefault(domain, {})
+        bucket = self._epochs[domain]
         bucket[guild_id] = bucket.get(guild_id, 0) + 1
 
     def _get_pool(self):
@@ -66,6 +70,8 @@ class DBManager:
     async def initialize(self) -> None:
         """Initialize the asyncpg connection pool and ensure schema exists."""
         if not self.pool:
+            if not isinstance(self.database_url, str) or not self.database_url.strip():
+                raise ValueError("DATABASE_URL must be configured before initializing DBManager")
             try:
                 self.pool = await asyncpg.create_pool(
                     self.database_url,

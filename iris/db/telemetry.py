@@ -11,15 +11,31 @@ _DEFAULT_SLOW_ACQUIRE_MS = 100.0
 
 def _get_telemetry_settings() -> tuple[bool, float, float]:
     """Return (enabled, slow_query_ms, slow_acquire_ms) from Config.LOGGING."""
-    logging_cfg = Config.LOGGING if isinstance(Config.LOGGING, dict) else {}
-    cfg = logging_cfg.get("db_telemetry")
-    if not isinstance(cfg, dict):
+    if not isinstance(Config.LOGGING, dict):
+        raise TypeError(f"Config.LOGGING must be a dict, got {type(Config.LOGGING).__name__}")
+    cfg = Config.LOGGING.get("db_telemetry")
+    if cfg is None:
         return True, _DEFAULT_SLOW_QUERY_MS, _DEFAULT_SLOW_ACQUIRE_MS
-    return (
-        bool(cfg.get("enabled", True)),
-        float(cfg.get("slow_query_ms", _DEFAULT_SLOW_QUERY_MS)),
-        float(cfg.get("slow_acquire_ms", _DEFAULT_SLOW_ACQUIRE_MS)),
-    )
+    if not isinstance(cfg, dict):
+        raise TypeError(f"logging.db_telemetry must be a dict, got {type(cfg).__name__}")
+    enabled = cfg.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise TypeError(f"logging.db_telemetry.enabled must be bool, got {type(enabled).__name__}")
+    slow_query_ms = cfg.get("slow_query_ms", _DEFAULT_SLOW_QUERY_MS)
+    slow_acquire_ms = cfg.get("slow_acquire_ms", _DEFAULT_SLOW_ACQUIRE_MS)
+    if (
+        isinstance(slow_query_ms, bool)
+        or not isinstance(slow_query_ms, (int, float))
+        or slow_query_ms < 0
+    ):
+        raise ValueError(f"logging.db_telemetry.slow_query_ms must be >= 0, got {slow_query_ms!r}")
+    if (
+        isinstance(slow_acquire_ms, bool)
+        or not isinstance(slow_acquire_ms, (int, float))
+        or slow_acquire_ms < 0
+    ):
+        raise ValueError(f"logging.db_telemetry.slow_acquire_ms must be >= 0, got {slow_acquire_ms!r}")
+    return enabled, float(slow_query_ms), float(slow_acquire_ms)
 
 
 def _summarize_sql(sql: str, max_len: int = 140) -> str:

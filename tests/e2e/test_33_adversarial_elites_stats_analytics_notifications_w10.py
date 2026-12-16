@@ -19,6 +19,7 @@ from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.stats import StatsCog
 from iris.services import card_assets
 from iris.services.elites import ElitesService
+from iris.services.notifications import NotificationService
 from iris.ui.icons import Icons
 from iris.ui.views import ModernLeaderboardView
 from tests.e2e.fakes import FakeInteraction, FakeMessage, move_member_voice
@@ -860,18 +861,15 @@ async def test_w10_38_single_string_images_and_embed_missing_attach_files_degrad
     monkeypatch.setattr(card_assets, "fetch_image", fake_fetch)
     cog = EventsCog(bot)
 
-    # Single string path in image mode should load the actual background (not random.choice single char)
+    # Non-list 'images' fails fast with TypeError instead of silently treating a str as iterable chars
     monkeypatch.setattr(Config, "WELCOME", {**Config.WELCOME, "images": "assets/images/boost_bg.png"})
-    await cog.on_member_join(alice)
-    bytes_with_str_bg = refs["welcome"].messages[0].files[0].fp.getvalue()
+    with pytest.raises(TypeError, match="must be a list of strings"):
+        await NotificationService.send_notification(alice, Config.WELCOME)
 
     monkeypatch.setattr(Config, "WELCOME", {**Config.WELCOME, "images": ["assets/images/boost_bg.png"]})
     await cog.on_member_join(alice)
-    bytes_with_list_bg = refs["welcome"].messages[1].files[0].fp.getvalue()
-
-    assert bytes_with_str_bg == bytes_with_list_bg, (
-        "Image mode with single-string 'images' path picked a single character instead of loading boost_bg.png"
-    )
+    assert len(refs["welcome"].messages) == 1
+    assert len(refs["welcome"].messages[0].files[0].fp.getvalue()) > 0
 
     # Embed mode with valid local file when channel lacks attach_files permission -> fallback text greeting
     refs["welcome"].bot_permissions = discord.Permissions(send_messages=True, embed_links=True, attach_files=False)
@@ -885,5 +883,5 @@ async def test_w10_38_single_string_images_and_embed_missing_attach_files_degrad
         "images": ["assets/images/boost_bg.png"],
     })
     await cog.on_member_join(bob)
-    assert len(refs["welcome"].messages) == 3
-    assert "Fallback <@222>" in refs["welcome"].messages[2].content
+    assert len(refs["welcome"].messages) == 2
+    assert "Fallback <@222>" in refs["welcome"].messages[1].content

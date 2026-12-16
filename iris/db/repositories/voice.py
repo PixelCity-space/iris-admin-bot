@@ -2,8 +2,7 @@
 
 import datetime
 
-from iris.config import log
-from iris.db.base import BaseRepository
+from iris.db.base import BaseRepository, require_positive_int
 from iris.utils import ensure_utc, to_naive_utc, utc_now, utc_today
 
 
@@ -84,6 +83,7 @@ class VoiceRepository(BaseRepository):
             return {(r["guild_id"], r["user_id"]): dict(r) for r in rows}
 
     async def get_stream_history(self, guild_id: int, days: int = 7):
+        days = require_positive_int(days, "days")
         cutoff = to_naive_utc(utc_now() - datetime.timedelta(days=days))
         async with self.pool.acquire() as conn:
             return await conn.fetch("""
@@ -140,6 +140,7 @@ class VoiceRepository(BaseRepository):
         out_stats: dict | None = None,
     ) -> float | None:
         """End active voice session and persist minutes, session log, and overlaps on one connection."""
+        channel_id = require_positive_int(channel_id, "channel_id")
         now_naive = to_naive_utc(now)
 
         async with self.pool.acquire() as conn:
@@ -199,44 +200,38 @@ class VoiceRepository(BaseRepository):
                     stream_minutes = daily_stats.stream_minutes + EXCLUDED.stream_minutes
             """, ds_uids, ds_gids, ds_cids, ds_dates, ds_mins, ds_pts, ds_streams)
 
-            if channel_id:
-                start_naive = to_naive_utc(start)
-                await conn.execute("""
-                    INSERT INTO voice_sessions (
-                        user_id, guild_id, channel_id, start_time, end_time, duration_minutes, stream_detail, is_streaming
-                    )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                """, user_id, guild_id, channel_id, start_naive, now_naive, mins, stream_name, is_streaming)
-
-                if overlap_fn is not None:
-                    partner_overlaps = overlap_fn(start)
-                    if partner_overlaps:
-                        overlap_records = []
-                        for partner_id, o_mins in partner_overlaps:
-                            if partner_id == user_id or o_mins <= 0:
-                                continue
-                            o_start = now - datetime.timedelta(minutes=o_mins)
-                            for o_date, seg_o_mins in _split_utc_day_slices(o_start, now):
-                                overlap_records.append((user_id, partner_id, guild_id, o_date, seg_o_mins))
-                                overlap_records.append((partner_id, user_id, guild_id, o_date, seg_o_mins))
-                        if overlap_records:
-                            overlap_records.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
-                            o_u1 = [r[0] for r in overlap_records]
-                            o_u2 = [r[1] for r in overlap_records]
-                            o_gids = [r[2] for r in overlap_records]
-                            o_dates = [r[3] for r in overlap_records]
-                            o_mins_list = [r[4] for r in overlap_records]
-                            await conn.execute("""
-                                INSERT INTO voice_overlaps (user_id1, user_id2, guild_id, date, overlap_minutes)
-                                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::date[], $5::real[])
-                                ON CONFLICT(user_id1, user_id2, guild_id, date) DO UPDATE SET
-                                    overlap_minutes = voice_overlaps.overlap_minutes + EXCLUDED.overlap_minutes
-                            """, o_u1, o_u2, o_gids, o_dates, o_mins_list)
-            else:
-                log.warning(
-                    f"Finalized voice session without valid channel_id ({channel_id}) for "
-                    f"user={user_id}, guild={guild_id}; skipped voice_sessions/overlaps history."
+            start_naive = to_naive_utc(start)
+            await conn.execute("""
+                INSERT INTO voice_sessions (
+                    user_id, guild_id, channel_id, start_time, end_time, duration_minutes, stream_detail, is_streaming
                 )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            """, user_id, guild_id, channel_id, start_naive, now_naive, mins, stream_name, is_streaming)
+
+            if overlap_fn is not None:
+                partner_overlaps = overlap_fn(start)
+                if partner_overlaps:
+                    overlap_records = []
+                    for partner_id, o_mins in partner_overlaps:
+                        if partner_id == user_id or o_mins <= 0:
+                            continue
+                        o_start = now - datetime.timedelta(minutes=o_mins)
+                        for o_date, seg_o_mins in _split_utc_day_slices(o_start, now):
+                            overlap_records.append((user_id, partner_id, guild_id, o_date, seg_o_mins))
+                            overlap_records.append((partner_id, user_id, guild_id, o_date, seg_o_mins))
+                    if overlap_records:
+                        overlap_records.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
+                        o_u1 = [r[0] for r in overlap_records]
+                        o_u2 = [r[1] for r in overlap_records]
+                        o_gids = [r[2] for r in overlap_records]
+                        o_dates = [r[3] for r in overlap_records]
+                        o_mins_list = [r[4] for r in overlap_records]
+                        await conn.execute("""
+                            INSERT INTO voice_overlaps (user_id1, user_id2, guild_id, date, overlap_minutes)
+                            SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::date[], $5::real[])
+                            ON CONFLICT(user_id1, user_id2, guild_id, date) DO UPDATE SET
+                                overlap_minutes = voice_overlaps.overlap_minutes + EXCLUDED.overlap_minutes
+                        """, o_u1, o_u2, o_gids, o_dates, o_mins_list)
             if out_stats is not None:
                 qual_total = await conn.fetchval(
                     "SELECT qualified_voice_minutes FROM user_activity WHERE user_id = $1 AND guild_id = $2",

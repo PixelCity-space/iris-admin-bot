@@ -134,11 +134,15 @@ class ActivityTracker:
 
             if Config.LOGGING.get("archive", {}).get("enabled", False):
                 archived = await self.db.archive.get_message(message_id)
-                if archived and archived.get("user_id") is not None:
-                    author_info = (int(archived["user_id"]), bool(archived.get("is_bot")))
+                if archived is not None:
+                    uid = archived["user_id"]
+                    if uid is None:
+                        raise ValueError(f"Corrupt archived message row msg={message_id}: user_id must not be None")
+                    author_info = (int(uid), bool(archived["is_bot"]))
                     self.cache_message_author(message_id, *author_info)
                     return author_info
 
+            guild_id = getattr(getattr(channel, "guild", None), "id", None)
             try:
                 async with self._fetch_message_sem:
                     fetched = await channel.fetch_message(message_id)
@@ -147,13 +151,20 @@ class ActivityTracker:
                     self.cache_message_author(message_id, *author_info)
                     return author_info
             except discord.Forbidden:
-                log.warning(f"Forbidden: Missing read_message_history in #{channel.id} for reaction interaction tracking.")
+                log.warning(
+                    f"Forbidden: Missing read_message_history in #{channel.id} "
+                    f"(guild={guild_id}, msg={message_id}) for reaction tracking."
+                )
                 self._mark_missing_msg(message_id)
             except discord.NotFound:
-                log.debug(f"Message {message_id} not found while tracking reaction interaction.")
+                log.debug(f"Message {message_id} not found in #{channel.id} (guild={guild_id}) while tracking reaction.")
                 self._mark_missing_msg(message_id)
             except discord.HTTPException as e:
-                log.warning(f"HTTP error fetching msg {message_id} in #{channel.id} for reaction tracking: {e}")
+                log.warning(
+                    f"HTTP error fetching msg {message_id} in #{channel.id} (guild={guild_id}) "
+                    f"for reaction tracking: {type(e).__name__}: {e}",
+                    exc_info=True,
+                )
             return None
 
         task = asyncio.create_task(_lookup())
@@ -167,7 +178,7 @@ class ActivityTracker:
         """Score a guild message, persist activity stats, and update inactivity stage roles."""
         if message.author.bot or not message.guild:
             return
-        msg_type = getattr(message, "type", discord.MessageType.default)
+        msg_type = message.type
         if msg_type not in (discord.MessageType.default, discord.MessageType.reply):
             return
         if is_channel_excluded(message.channel):
@@ -229,10 +240,16 @@ class ActivityTracker:
             try:
                 member = await guild.fetch_member(payload.user_id)
             except discord.Forbidden as e:
-                log.warning(f"Forbidden fetching reacting user {payload.user_id} in {guild.name}: {e}")
+                log.warning(
+                    f"Forbidden fetching reacting user {payload.user_id} in {guild.name} ({guild.id}) "
+                    f"(channel={payload.channel_id}, msg={payload.message_id}): {e}"
+                )
                 return
             except discord.NotFound as e:
-                log.debug(f"Reacting user {payload.user_id} not found in {guild.name}: {e}")
+                log.debug(
+                    f"Reacting user {payload.user_id} not found in {guild.name} ({guild.id}) "
+                    f"(channel={payload.channel_id}, msg={payload.message_id}): {e}"
+                )
                 return
         if member.bot:
             return

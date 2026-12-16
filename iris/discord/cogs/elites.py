@@ -4,7 +4,7 @@ import discord
 from discord.ext import commands, tasks
 
 from iris.config import Config, Messages, get_feedback, log
-from iris.discord.base import TRANSIENT_TASK_ERRORS, log_task_error, send_interaction_error
+from iris.discord.base import NON_TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error, send_interaction_error
 from iris.discord.role_provisioning import sync_elite_roles
 from iris.services.elites import ElitesService
 from iris.ui.spotlight import (
@@ -43,8 +43,10 @@ class ElitesCog(commands.Cog):
         for guild in self.bot.guilds:
             try:
                 await self.service.run_weekly_elites(guild, now=now)
+            except NON_TRANSIENT_DB_ERRORS:
+                raise
             except TRANSIENT_TASK_ERRORS as e:
-                log.error(f"Error in weekly_elites_task for {guild.name}: {e}", exc_info=True)
+                log.error(f"Error in weekly_elites_task for {guild.name} ({guild.id}): {e}", exc_info=True)
 
     @weekly_elites_task.error
     async def on_weekly_elites_error(self, error: BaseException) -> None:
@@ -55,10 +57,11 @@ class ElitesCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _build_weekly_view(self, guild: discord.Guild, user_id: int) -> ModernElitesView:
-        tracker = getattr(self.bot, "activity_tracker", None)
-        buf = getattr(tracker, "buffer", None) if tracker is not None else None
-        if buf is not None and buf.has_pending:
-            await buf.flush()
+        buf = self.bot.activity_tracker.buffer
+        if buf.has_pending:
+            flushed = await buf.flush()
+            if not flushed:
+                log.warning(f"Activity flush failed before /elites weekly view (guild={guild.id}, user={user_id}).")
         now = utc_now()
         elite_data, user_stats, own_wins, runner_ups, role_ids = await self.service.get_weekly_standings_data(
             guild, user_id, now=now
@@ -147,7 +150,12 @@ class ElitesCog(commands.Cog):
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except Exception as e:
-            log.error(f"Error handling elites tab '{tab}': {e}", exc_info=True)
+            log.error(
+                f"Error handling elites tab '{tab}' (guild={interaction.guild_id}, "
+                f"channel={interaction.channel_id}, user={interaction.user.id}, "
+                f"msg={getattr(getattr(interaction, 'message', None), 'id', None)}): {e}",
+                exc_info=True,
+            )
             await send_interaction_error(interaction, get_feedback("ERR_GENERIC", e=e), context=f"elites tab '{custom_id}'")
 
 

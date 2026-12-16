@@ -195,10 +195,22 @@ class VoiceTracker:
             out_stats=tx_stats,
         )
         if mins is None:
-            log.debug(f"finalize_session skipped: no active DB session for main={main_id} in {guild.name}")
+            if (guild.id, main_id) in self.active_sessions:
+                log.warning(
+                    f"Voice session drift: active in memory but missing in DB during finalize "
+                    f"(main={main_id}, guild={guild.id}, channel={channel_id})."
+                )
+            else:
+                log.debug(
+                    f"finalize_session skipped: no active DB session for main={main_id}, "
+                    f"guild={guild.id}, channel={channel_id}"
+                )
             return
         if mins <= 0:
-            log.debug(f"finalize_session ignored non-positive duration ({mins:.3f}m) for main={main_id}")
+            log.debug(
+                f"finalize_session ignored non-positive duration ({mins:.3f}m) for "
+                f"main={main_id}, guild={guild.id}, channel={channel_id}"
+            )
             return
         log.debug(
             f"Voice session finalized: main={main_id}, guild={guild.id}, channel={channel_id}, "
@@ -268,7 +280,12 @@ class VoiceTracker:
                     old_mult = float(sess["multiplier"])
                     old_stream = bool(sess["is_streaming"])
                     old_qual = bool(sess["is_qualified"])
-                    old_chan_id = int(sess.get("channel_id") or active_channel.id)
+                    chan_raw = sess["channel_id"]
+                    if not chan_raw or int(chan_raw) <= 0:
+                        raise ValueError(
+                            f"Corrupt active_voice_sessions row for {session_key}: channel_id must be positive, got {chan_raw!r}"
+                        )
+                    old_chan_id = int(chan_raw)
                     if (
                         old_mult == float(tier)
                         and old_stream == is_streaming
@@ -395,11 +412,11 @@ class VoiceTracker:
             await self.db.voice.start_voice_sessions_batch(sessions_to_start)
         if recovered_count or sessions_to_start or finalized_count:
             log.info(
-                f"Voice startup reconcile for {guild.name}: "
+                f"Voice startup reconcile for {guild.name} ({guild.id}): "
                 f"recovered={recovered_count}, started={len(sessions_to_start)}, finalized={finalized_count}."
             )
         else:
-            log.debug(f"Voice startup reconcile for {guild.name}: no active or orphaned sessions.")
+            log.debug(f"Voice startup reconcile for {guild.name} ({guild.id}): no active or orphaned sessions.")
 
     async def _sync_channel_members(
         self,
@@ -519,7 +536,11 @@ class VoiceTracker:
                 else None
             )
             next_channel_id = active_channel.id if active_channel else 0
-            session_channel_id = prev_sess.channel_id or (before.channel.id if before.channel else 0)
+            if prev_sess.channel_id <= 0:
+                raise ValueError(
+                    f"Corrupt in-memory VoiceSession for {session_key}: channel_id must be positive, got {prev_sess.channel_id!r}"
+                )
+            session_channel_id = prev_sess.channel_id
             extra_cids = (before.channel.id,) if (before.channel and before.channel.id != session_channel_id) else ()
             state_changed = (
                 new_tier != prev_sess.multiplier
@@ -544,6 +565,12 @@ class VoiceTracker:
                 )
                 if not active_now:
                     self.active_sessions.pop(session_key, None)
+                elif active_channel is None:
+                    log.error(
+                        f"Cannot restart voice tracking for active session {session_key} (member={member.id}): "
+                        f"no active non-AFK channel resolved."
+                    )
+                    self.active_sessions.pop(session_key, None)
                 else:
                     await self._start_tracking(
                         session_key,
@@ -561,22 +588,28 @@ class VoiceTracker:
             active_channel = self._get_active_voice_channel(
                 linked_accounts, after.channel, channel_humans_cache=channel_humans_cache
             )
-            await self._start_tracking(
-                session_key,
-                main_id,
-                guild.id,
-                active_channel.id if active_channel else 0,
-                now,
-                new_tier,
-                is_streaming,
-                stream_name,
-                new_qual,
-                touch_activity=True,
-            )
-            await self.inactivity.update_stage_roles(member, main_id)
+            if active_channel is None:
+                log.error(
+                    f"Cannot start voice tracking for {session_key} (member={member.id}): "
+                    f"active_now=True but no active non-AFK channel resolved."
+                )
+            else:
+                await self._start_tracking(
+                    session_key,
+                    main_id,
+                    guild.id,
+                    active_channel.id,
+                    now,
+                    new_tier,
+                    is_streaming,
+                    stream_name,
+                    new_qual,
+                    touch_activity=True,
+                )
+                await self.inactivity.update_stage_roles(member, main_id)
         elif after.channel is not None:
             log.debug(
-                f"Voice state inactive for main={main_id} in {guild.name} "
+                f"Voice state inactive for main={main_id}, member={member.id} in {guild.name} ({guild.id}) "
                 f"(channel={after.channel.id}, deaf={after.self_deaf or after.deaf})."
             )
 

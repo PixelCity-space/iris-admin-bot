@@ -5,7 +5,7 @@ from typing import Any
 
 import discord
 
-from iris.config import ELITE_CATEGORY_CONFIG_MAP, Config, Messages
+from iris.config import ELITE_CATEGORY_CONFIG_MAP, Config, Messages, log
 from iris.ui.icons import Icons
 from iris.utils import ensure_utc, utc_now
 
@@ -24,8 +24,9 @@ def get_category_specs() -> dict[str, tuple[str, str, str]]:
 def format_metric_value(cat_id: str, value: float | int) -> str:
     """Format a weekly Spotlight metric value with its localized unit."""
     specs = get_category_specs()
-    unit = specs[cat_id][2] if cat_id in specs else ""
-    return f"{round(value)}{unit}"
+    if cat_id not in specs:
+        raise ValueError(f"Unknown Spotlight category: {cat_id!r}")
+    return f"{round(value)}{specs[cat_id][2]}"
 
 
 def get_category_labels() -> dict[str, str]:
@@ -117,13 +118,26 @@ class ModernElitesView(discord.ui.LayoutView):
         role = guild.get_role(rid) if rid else None
         if role is None:
             cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(cat_id)
-            cfg = Config.ELITE_ROLES.get(cfg_key, {}) if cfg_key else {}
-            if isinstance(cfg, dict):
+            cfg = Config.ELITE_ROLES.get(cfg_key) if cfg_key else None
+            if cfg is not None:
+                if not isinstance(cfg, dict):
+                    raise TypeError(f"Config.ELITE_ROLES[{cfg_key!r}] must be a dict, got {type(cfg).__name__}")
                 cfg_rid = int(cfg.get("role_id") or 0)
                 role = guild.get_role(cfg_rid) if cfg_rid else None
                 if role is None and cfg.get("name"):
                     role = discord.utils.get(guild.roles, name=cfg["name"])
-        return f"<@&{role.id}>" if role is not None else f"**{label}**"
+                    if role is not None:
+                        log.warning(
+                            f"Spotlight badge fell back to role name '{cfg['name']}' -> {role.id} "
+                            f"(cat={cat_id}, guild={getattr(guild, 'id', None)}, role_id={rid or cfg_rid})."
+                        )
+        if role is not None:
+            return f"<@&{role.id}>"
+        log.warning(
+            f"Spotlight badge could not resolve Discord role for cat={cat_id} "
+            f"(guild={getattr(guild, 'id', None)}, role_id={rid}); falling back to label text."
+        )
+        return f"**{label}**"
 
     def setup_layout(
         self,
@@ -158,33 +172,34 @@ class ModernElitesView(discord.ui.LayoutView):
             container_items.append(discord.ui.TextDisplay(Messages.ELITE_NO_WEEKLY_DATA))
         else:
             for i, (cat_id, entry) in enumerate(winners_list):
-                leader_id, value, msg_template = entry
+                if cat_id not in specs:
+                    raise ValueError(f"Unknown Spotlight category in elite_data: {cat_id!r}")
+                if not isinstance(entry, (tuple, list)) or len(entry) < 2:
+                    raise ValueError(f"Invalid Spotlight entry for '{cat_id}': expected at least 2 elements, got {entry!r}")
+                leader_id, value = entry[0], entry[1]
                 member = guild.get_member(leader_id)
                 name = member.display_name if member else Messages.LB_UNKNOWN_USER.format(id=leader_id)
 
-                if cat_id in specs:
-                    icon, label, _unit = specs[cat_id]
-                    badge = self._resolve_badge(guild, cat_id, label, role_ids)
-                    line = f"{icon} {badge} — **{name}** `{format_metric_value(cat_id, value)}`"
+                icon, label, _unit = specs[cat_id]
+                badge = self._resolve_badge(guild, cat_id, label, role_ids)
+                line = f"{icon} {badge} — **{name}** `{format_metric_value(cat_id, value)}`"
 
-                    runner = (runner_ups or {}).get(cat_id)
-                    if runner is not None:
-                        runner_id, runner_val = runner
-                        r_member = guild.get_member(runner_id)
-                        r_name = r_member.display_name if r_member else Messages.LB_UNKNOWN_USER.format(id=runner_id)
-                        diff = round(value) - round(runner_val)
-                        diff_text = (
-                            Messages.WEEKLY_TIE_TAG if diff <= 0 else f"-{format_metric_value(cat_id, diff)}"
-                        )
-                        runner_text = Messages.WEEKLY_RUNNER_UP.format(
-                            name=r_name,
-                            value=format_metric_value(cat_id, runner_val),
-                            diff=diff_text,
-                        )
-                        line += f"\n╰ *{runner_text}*"
-                    container_items.append(discord.ui.TextDisplay(line))
-                else:
-                    container_items.append(discord.ui.TextDisplay(f"### {msg_template.format(name=name, value=value)}"))
+                runner = (runner_ups or {}).get(cat_id)
+                if runner is not None:
+                    runner_id, runner_val = runner
+                    r_member = guild.get_member(runner_id)
+                    r_name = r_member.display_name if r_member else Messages.LB_UNKNOWN_USER.format(id=runner_id)
+                    diff = round(value) - round(runner_val)
+                    diff_text = (
+                        Messages.WEEKLY_TIE_TAG if diff <= 0 else f"-{format_metric_value(cat_id, diff)}"
+                    )
+                    runner_text = Messages.WEEKLY_RUNNER_UP.format(
+                        name=r_name,
+                        value=format_metric_value(cat_id, runner_val),
+                        diff=diff_text,
+                    )
+                    line += f"\n╰ *{runner_text}*"
+                container_items.append(discord.ui.TextDisplay(line))
 
                 if i < len(winners_list) - 1:
                     container_items.append(discord.ui.Separator())

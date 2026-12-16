@@ -67,19 +67,21 @@ class StatsEngine:
         while len(self._leaderboard_cache) > _LEADERBOARD_CACHE_MAX:
             self._leaderboard_cache.popitem(last=False)
 
-    async def _flush_buffered_activity(self) -> None:
+    async def _flush_buffered_activity(self) -> bool:
         if self.bot is None:
-            return
+            return True
         buf = self.bot.activity_tracker.buffer
         if buf.has_pending:
-            await buf.flush()
+            return await buf.flush()
+        return True
 
-    async def _flush_buffered_activity_for_user(self, user_id: int, guild_id: int) -> None:
+    async def _flush_buffered_activity_for_user(self, user_id: int, guild_id: int) -> bool:
         if self.bot is None:
-            return
+            return True
         buf = self.bot.activity_tracker.buffer
         if buf.has_pending_for_user(user_id, guild_id):
-            await buf.flush()
+            return await buf.flush()
+        return True
 
     def _apply_pending_activity(self, guild_id: int, days: int | None, data: dict[int, dict]) -> None:
         if self.bot is None:
@@ -114,8 +116,14 @@ class StatsEngine:
         timeframe: str = "alltime",
         live_voice_sessions: dict[tuple[int, int], VoiceSession] | None = None,
     ) -> tuple[list[LeaderboardEntry], UserProfileStats | None]:
+        flushed_ok = True
         if user is not None:
-            await self._flush_buffered_activity()
+            flushed_ok = await self._flush_buffered_activity()
+            if not flushed_ok:
+                log.warning(
+                    f"Activity buffer flush failed before leaderboard/profile query "
+                    f"(guild={guild.id}, user={user.id}, timeframe={timeframe}); merging in-memory increments."
+                )
         tf = timeframe.lower()
         if tf == "weekly":
             days = 7
@@ -165,7 +173,7 @@ class StatsEngine:
             for uid, stats in extra_rows.items():
                 data[uid] = dict(stats)
 
-        if user is None:
+        if user is None or not flushed_ok:
             self._apply_pending_activity(guild.id, days, data)
 
         now_utc = utc_now()
@@ -185,7 +193,7 @@ class StatsEngine:
                 data[main_id]["voice"] += curr_mins
                 data[main_id]["points"] += curr_mins * sess.multiplier
                 if sess.is_streaming:
-                    data[main_id]["stream"] = data[main_id].get("stream", 0.0) + curr_mins
+                    data[main_id]["stream"] += curr_mins
 
         entries = [
             LeaderboardEntry(
@@ -194,8 +202,8 @@ class StatsEngine:
                 messages=stats["messages"],
                 reactions=stats["reactions"],
                 voice_minutes=stats["voice"],
-                media_count=stats.get("media", 0),
-                stream_minutes=stats.get("stream", 0.0),
+                media_count=stats["media"],
+                stream_minutes=stats["stream"],
             )
             for uid, stats in data.items()
             if stats["points"] > 0
@@ -247,8 +255,8 @@ class StatsEngine:
         live_voice_sessions: dict[tuple[int, int], VoiceSession] | None,
         now_utc: datetime.datetime,
     ) -> UserProfileStats:
-        real_last_active = u_raw.get("last_active") if u_raw else None
-        real_spotify = (u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0
+        real_last_active = u_raw["last_active"] if u_raw else None
+        real_spotify = (u_raw["spotify_minutes"] or 0.0) if u_raw else 0.0
         rank: int | None
 
         if days is not None:
@@ -310,12 +318,12 @@ class StatsEngine:
             rank=rank,
             message_count=int(u_stats["messages"] or 0),
             reaction_count=int(u_stats["reactions"] or 0),
-            media_count=int(u_stats.get("media", 0) or 0),
+            media_count=int(u_stats["media"] or 0),
             voice_minutes=u_stats["voice"],
             stream_minutes=u_stats["stream"],
             spotify_minutes=real_spotify if days is None else (u_stats.get("spotify", 0.0) or 0.0),
             last_active=real_last_active,
-            joined_at=u_raw.get("joined_at") if u_raw else None,
+            joined_at=u_raw["joined_at"] if u_raw else None,
         )
 
     async def get_full_profile_bundle(
@@ -330,7 +338,12 @@ class StatsEngine:
         if social_days <= 0 or chart_days <= 0:
             raise ValueError(f"social_days and chart_days must be positive, got {(social_days, chart_days)!r}")
         user_id = Config.get_main_id(user.id)
-        await self._flush_buffered_activity_for_user(user_id, guild.id)
+        flushed_ok = await self._flush_buffered_activity_for_user(user_id, guild.id)
+        if not flushed_ok:
+            log.warning(
+                f"Activity buffer flush failed before /me profile bundle query "
+                f"(guild={guild.id}, user={user_id}); merging in-memory pending activity."
+            )
         excluded_ids = list(Config.USER_MAPPING.keys())
 
         now_utc = utc_now()
@@ -388,19 +401,46 @@ class StatsEngine:
             else:
                 daily_activity.append((today_d, live_points, live_voice))
 
-        last_active = (u_raw.get("last_active") if u_raw else None) or (now_utc if sess else None)
+        pending_points = 0.0
+        pending_msgs = 0
+        pending_rx = 0
+        pending_media = 0
+        pending_last_active = None
+        if not flushed_ok and self.bot is not None:
+            buf = self.bot.activity_tracker.buffer
+            pu = buf.user_updates.get((user_id, guild.id))
+            if pu is not None:
+                pending_points = pu.points
+                pending_msgs = pu.messages
+                pending_rx = pu.reactions
+                pending_media = pu.media_count
+                pending_last_active = pu.last_active
+            chart_cutoff_d = now_utc.date() - datetime.timedelta(days=chart_days)
+            daily_map: dict[datetime.date, tuple[float, float]] = {
+                d: (pts, v) for d, pts, v in daily_activity
+            }
+            for pd in buf.daily_updates.values():
+                if pd.user_id == user_id and pd.guild_id == guild.id and pd.date >= chart_cutoff_d:
+                    prev_pts, prev_v = daily_map.get(pd.date, (0.0, 0.0))
+                    daily_map[pd.date] = (prev_pts + pd.points, prev_v)
+                    if pd.date >= (now_utc.date() - datetime.timedelta(days=social_days)):
+                        monthly_messages += pd.messages
+            if daily_map:
+                daily_activity = [(d, pv[0], pv[1]) for d, pv in sorted(daily_map.items())]
+
+        last_active = (u_raw["last_active"] if u_raw else None) or pending_last_active or (now_utc if sess else None)
         profile = UserProfileStats(
             user=user,
-            points=(u_raw["points_total"] if u_raw else 0.0) + live_points,
+            points=(u_raw["points_total"] if u_raw else 0.0) + live_points + pending_points,
             rank=rank,
-            message_count=u_raw["message_count"] if u_raw else 0,
-            reaction_count=u_raw["reaction_count"] if u_raw else 0,
-            media_count=u_raw.get("media_count", 0) if u_raw else 0,
+            message_count=(u_raw["message_count"] if u_raw else 0) + pending_msgs,
+            reaction_count=(u_raw["reaction_count"] if u_raw else 0) + pending_rx,
+            media_count=(u_raw["media_count"] if u_raw else 0) + pending_media,
             voice_minutes=(u_raw["voice_minutes"] if u_raw else 0.0) + live_voice,
             stream_minutes=(u_raw["stream_minutes"] if u_raw else 0.0) + live_stream,
-            spotify_minutes=(u_raw.get("spotify_minutes", 0.0) if u_raw else 0.0) or 0.0,
+            spotify_minutes=((u_raw["spotify_minutes"] or 0.0) if u_raw else 0.0),
             last_active=last_active,
-            joined_at=u_raw.get("joined_at") if u_raw else None,
+            joined_at=u_raw["joined_at"] if u_raw else None,
         )
         return {
             "profile": profile,
