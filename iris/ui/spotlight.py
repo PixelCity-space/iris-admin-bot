@@ -48,6 +48,10 @@ def build_personal_progress_lines(
     ]
     lines: list[str] = []
     for cat_id, icon, label, unit in specs:
+        cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(cat_id)
+        cfg = Config.ELITE_ROLES.get(cfg_key, {}) if cfg_key else {}
+        if isinstance(cfg, dict) and cfg.get("enabled", True) is False:
+            continue
         my_val = int(user_stats.get(cat_id, 0) or 0)
         leader_entry = elite_data.get(cat_id)
         if leader_entry:

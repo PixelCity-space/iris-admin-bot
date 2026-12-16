@@ -146,14 +146,29 @@ class StatsEngine:
             self._set_cached_leaderboard(guild.id, days, fetch_limit, data)
         else:
             log.debug(f"Leaderboard cache HIT: guild={guild.id}, days={days}, limit={fetch_limit}")
+        if excluded_ids:
+            excluded_set = set(excluded_ids)
+            data = {uid: stats for uid, stats in data.items() if uid not in excluded_set}
+        else:
+            excluded_set = set()
+
+        extra_uids: set[int] = set()
+        if user is None and self.bot is not None:
+            extra_uids.update(self.bot.activity_tracker.buffer.get_pending_user_ids(guild.id, days))
+        if live_voice_sessions:
+            extra_uids.update(
+                main_id for (sess_gid, main_id) in live_voice_sessions if sess_gid == guild.id
+            )
+        missing_uids = [uid for uid in extra_uids if uid not in data and uid not in excluded_set]
+        if missing_uids:
+            extra_rows = await self.db.stats.get_leaderboard_users_data(guild.id, missing_uids, days=days)
+            for uid, stats in extra_rows.items():
+                data[uid] = dict(stats)
+
         if user is None:
             self._apply_pending_activity(guild.id, days, data)
 
         now_utc = utc_now()
-
-        if excluded_ids:
-            excluded_set = set(excluded_ids)
-            data = {uid: stats for uid, stats in data.items() if uid not in excluded_set}
 
         if live_voice_sessions:
             for (sess_guild_id, main_id), sess in live_voice_sessions.items():

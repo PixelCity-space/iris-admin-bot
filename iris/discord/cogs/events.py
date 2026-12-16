@@ -111,6 +111,9 @@ class EventsCog(commands.Cog):
     async def on_message(self, message: discord.Message):
         if message.author.bot or not message.guild:
             return
+        msg_type = getattr(message, "type", discord.MessageType.default)
+        if msg_type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
 
         try:
             await self.activity_tracker.handle_message(message)
@@ -151,6 +154,7 @@ class EventsCog(commands.Cog):
             return
         log.info(f"Member left: {member} (ID: {member.id})")
         try:
+            await self.tracker.handle_member_remove(member)
             main_id = Config.get_main_id(member.id)
             await self.db.history.log_membership_event(main_id, member.guild.id, "LEAVE")
 

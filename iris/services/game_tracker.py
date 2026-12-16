@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import re
 
 import discord
 
@@ -17,12 +18,15 @@ class GameTracker:
         self.active_players: dict[tuple[int, int, str], set[int]] = {}
         self._missing_role_warned: set[tuple[int, str]] = set()
         self._default_games_src: dict[str, str] | None = None
-        self._lower_default_games: tuple[tuple[str, str], ...] = ()
+        self._lower_default_games: tuple[tuple[re.Pattern[str], str], ...] = ()
 
-    def _get_lower_default_games(self) -> tuple[tuple[str, str], ...]:
+    def _get_lower_default_games(self) -> tuple[tuple[re.Pattern[str], str], ...]:
         if self._default_games_src is None or self._default_games_src != Config.DEFAULT_GAMES:
             self._default_games_src = dict(Config.DEFAULT_GAMES)
-            self._lower_default_games = tuple((k.lower(), v) for k, v in Config.DEFAULT_GAMES.items())
+            self._lower_default_games = tuple(
+                (re.compile(rf"(?<!\w){re.escape(k)}(?!\w)", re.IGNORECASE), v)
+                for k, v in sorted(Config.DEFAULT_GAMES.items(), key=lambda kv: len(kv[0]), reverse=True)
+            )
         return self._lower_default_games
 
     async def load_franchises(self) -> None:
@@ -45,9 +49,8 @@ class GameTracker:
             atype = activity.type
             if atype == discord.ActivityType.playing and activity.name:
                 base_name = activity.name
-                base_lower = base_name.lower()
-                for franchise_lower, role_suffix in rules:
-                    if franchise_lower in base_lower:
+                for franchise_pattern, role_suffix in rules:
+                    if franchise_pattern.search(base_name):
                         base_name = role_suffix
                         break
                 games.add(f"{prefix}{base_name}")
@@ -89,16 +92,16 @@ class GameTracker:
             return False
         self._missing_role_warned.discard((member.guild.id, game))
 
-        assigned_any = False
+        newly_assigned = False
         for target in members:
             if role in target.roles:
-                assigned_any = True
-            elif await safe_edit_member_roles(target, add=(role,), role_label="game role"):
-                assigned_any = True
+                continue
+            if await safe_edit_member_roles(target, add=(role,), role_label="game role"):
+                newly_assigned = True
                 log.info(f"Assigned {game} to {target.name}")
                 if log_immediately:
                     await self.db.history.log_role(main_id, member.guild.id, game, action="ADDED")
-        return assigned_any
+        return newly_assigned
 
     async def _stop_session(self, main_id: int, guild_id: int, game_name: str, is_spotify: bool = False) -> None:
         key = (main_id, guild_id, game_name)
@@ -189,23 +192,29 @@ class GameTracker:
                 await self.db.games.add_game_minutes_batch(minute_records)
 
         sessions_to_start: list[tuple[int, int, str, datetime.datetime]] = []
+        for m, main_id, _current_games in member_games.values():
+            _, has_spotify = self._extract_activities(m)
+            if has_spotify:
+                self.active_players.setdefault((main_id, guild.id, "Spotify"), set()).add(m.id)
+
         for key in current_spotify_keys:
             if key not in self.active_sessions:
                 self.active_sessions[key] = now
                 sessions_to_start.append((key[0], key[1], key[2], now))
 
         role_assignments: list[tuple[discord.Member, int, str]] = []
+        queued_role_keys: set[tuple[int, str]] = set()
         for m, main_id, current_games in member_games.values():
             for game in current_games:
                 key = (main_id, guild.id, game)
                 players = self.active_players.setdefault(key, set())
-                if m.id in players:
-                    continue
                 players.add(m.id)
-                if len(players) == 1:
-                    if key not in self.active_sessions:
-                        self.active_sessions[key] = now
-                        sessions_to_start.append((main_id, guild.id, game, now))
+                if len(players) == 1 and key not in self.active_sessions:
+                    self.active_sessions[key] = now
+                    sessions_to_start.append((main_id, guild.id, game, now))
+                role_key = (main_id, game)
+                if role_key not in queued_role_keys:
+                    queued_role_keys.add(role_key)
                     role_assignments.append((m, main_id, game))
 
         await self.db.games.start_game_sessions_batch(sessions_to_start)
@@ -218,11 +227,12 @@ class GameTracker:
 
             async def _assign_guarded(m_obj: discord.Member, mid: int, game_name: str):
                 async with sem:
+                    linked = get_linked_accounts(guild, mid, m_obj)
                     assigned = await self._assign_game_role(
                         m_obj,
                         mid,
                         game_name,
-                        [m_obj],
+                        linked,
                         roles_by_name=roles_by_name,
                         log_immediately=False,
                     )
@@ -256,14 +266,24 @@ class GameTracker:
 
         if after_spotify and not before_spotify:
             key = (main_id, after.guild.id, "Spotify")
-            if key not in self.active_sessions:
+            players = self.active_players.setdefault(key, set())
+            players.add(after.id)
+            if len(players) == 1 and key not in self.active_sessions:
                 now = utc_now()
                 self.active_sessions[key] = now
                 await self.db.games.start_game_session(main_id, after.guild.id, "Spotify", now)
                 log.debug(f"Started Spotify session: main={main_id}, guild={after.guild.id}")
 
         if before_spotify and not after_spotify:
-            await self._stop_session(main_id, after.guild.id, "Spotify", is_spotify=True)
+            key = (main_id, after.guild.id, "Spotify")
+            players = self.active_players.get(key)
+            if players is not None:
+                players.discard(after.id)
+                if not players:
+                    self.active_players.pop(key, None)
+                    await self._stop_session(main_id, after.guild.id, "Spotify", is_spotify=True)
+            else:
+                await self._stop_session(main_id, after.guild.id, "Spotify", is_spotify=True)
 
         for game in (after_games - before_games):
             key = (main_id, after.guild.id, game)
@@ -297,6 +317,22 @@ class GameTracker:
                     f"Skipped stopping untracked game session '{game}' for member={after.id} (main={main_id}) in guild={after.guild.id}."
                 )
 
+    async def handle_member_remove(self, member: discord.Member) -> None:
+        """Close active game/Spotify sessions for a departing member when no linked account remains active."""
+        if member.bot or not member.guild:
+            return
+        guild_id = member.guild.id
+        main_id = Config.get_main_id(member.id)
+        for key in list(self.active_players.keys()):
+            if key[0] != main_id or key[1] != guild_id:
+                continue
+            players = self.active_players[key]
+            if member.id in players:
+                players.discard(member.id)
+                if not players:
+                    self.active_players.pop(key, None)
+                    await self._stop_session(main_id, guild_id, key[2], is_spotify=(key[2] == "Spotify"))
+
     async def cleanup_inactive_roles(self, bot) -> None:
         for guild in bot.guilds:
             await self._cleanup_guild_inactive_roles(guild)
@@ -312,8 +348,8 @@ class GameTracker:
         role_logs: list[tuple[int, int, str, str]] = []
 
         async def _remove_one(uid: int, role_name: str) -> None:
-            member = guild.get_member(uid)
-            if not member:
+            targets = get_linked_accounts(guild, uid)
+            if not targets:
                 log.debug(
                     f"Skipping inactive game role '{role_name}' cleanup for departed/uncached user {uid} in {guild.name}."
                 )
@@ -327,20 +363,24 @@ class GameTracker:
                         f"Missing Discord role '{role_name}' in {guild.name} ({guild.id}) during inactive cleanup."
                     )
                 return
-            if role in member.roles:
-                async with sem:
-                    if await safe_edit_member_roles(member, remove=(role,), role_label="inactive game role"):
-                        log.info(
-                            f"Removed inactive role {role_name} from {member.name} "
-                            f"({Config.INACTIVE_GAME_DAYS} days inactivity)"
-                        )
-                        removals_to_db.append((uid, guild.id, role_name))
-                        role_logs.append((uid, guild.id, role_name, "REMOVED"))
+            removed_any = False
+            for member in targets:
+                if role in member.roles:
+                    async with sem:
+                        if await safe_edit_member_roles(member, remove=(role,), role_label="inactive game role"):
+                            log.info(
+                                f"Removed inactive role {role_name} from {member.name} "
+                                f"({Config.INACTIVE_GAME_DAYS} days inactivity)"
+                            )
+                            removed_any = True
+                            role_logs.append((uid, guild.id, role_name, "REMOVED"))
+            if removed_any:
+                removals_to_db.append((uid, guild.id, role_name))
 
         await asyncio.gather(*(_remove_one(uid, role_name) for uid, role_name in inactive))
         if removals_to_db:
             await asyncio.gather(
-                self.db.games.remove_game_activities_batch(removals_to_db),
+                self.db.games.clear_bot_assigned_batch(removals_to_db),
                 self.db.history.log_roles_batch(role_logs),
             )
             log.info(f"Inactive game role cleanup complete for {guild.name}: removed {len(removals_to_db)} role(s).")

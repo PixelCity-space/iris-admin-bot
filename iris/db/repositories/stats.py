@@ -69,8 +69,8 @@ class StatsRepository(BaseRepository):
             if not u_row:
                 return None
 
-            compute_rank = include_rank and user_id not in excluded
             points_total = float(u_row["points_total"] or 0.0)
+            compute_rank = include_rank and user_id not in excluded and points_total > 0
             summary_row = await conn.fetchrow("""
                 WITH recent_rx AS (
                     SELECT emoji, target_user_id FROM reaction_history
@@ -162,7 +162,7 @@ class StatsRepository(BaseRepository):
                     target AS (
                         SELECT total_points FROM period_points WHERE user_id = $3
                     )
-                    SELECT CASE WHEN EXISTS (SELECT 1 FROM target)
+                    SELECT CASE WHEN EXISTS (SELECT 1 FROM target WHERE total_points > 0)
                         THEN 1 + (
                             SELECT COUNT(*) FROM period_points
                             WHERE total_points > (SELECT total_points FROM target)
@@ -174,7 +174,7 @@ class StatsRepository(BaseRepository):
                     SELECT points_total FROM user_activity
                     WHERE user_id = $2 AND guild_id = $1 AND NOT (user_id = ANY($3::bigint[]))
                 )
-                SELECT CASE WHEN EXISTS (SELECT 1 FROM target)
+                SELECT CASE WHEN EXISTS (SELECT 1 FROM target WHERE points_total > 0)
                     THEN 1 + (
                         SELECT COUNT(*) FROM user_activity
                         WHERE guild_id = $1
@@ -216,6 +216,38 @@ class StatsRepository(BaseRepository):
                     WHERE guild_id = $1 AND NOT (user_id = ANY($3::bigint[]))
                     ORDER BY points_total DESC LIMIT $2
                 """, guild_id, limit, excluded)
+            return {r["user_id"]: dict(r) for r in rows}
+
+    async def get_leaderboard_users_data(
+        self,
+        guild_id: int,
+        user_ids: list[int],
+        days: int | None = None,
+    ) -> dict[int, dict]:
+        """Fetch leaderboard stat buckets for specific user_ids not present in the top-N slice."""
+        if not user_ids:
+            return {}
+        if days is not None and days <= 0:
+            raise ValueError(f"days must be positive, got {days!r}")
+        async with self.pool.acquire() as conn:
+            if days is not None:
+                cutoff = utc_today() - datetime.timedelta(days=days)
+                rows = await conn.fetch("""
+                    SELECT user_id, SUM(messages) as messages, SUM(reactions) as reactions,
+                           SUM(voice_minutes) as voice, SUM(points) as points,
+                           SUM(stream_minutes) as stream, SUM(media_count) as media
+                    FROM daily_stats
+                    WHERE guild_id = $1 AND date >= $2 AND user_id = ANY($3::bigint[])
+                    GROUP BY user_id
+                """, guild_id, cutoff, list(user_ids))
+            else:
+                rows = await conn.fetch("""
+                    SELECT user_id, message_count as messages, reaction_count as reactions,
+                           voice_minutes as voice, points_total as points,
+                           stream_minutes as stream, media_count as media
+                    FROM user_activity
+                    WHERE guild_id = $1 AND user_id = ANY($2::bigint[])
+                """, guild_id, list(user_ids))
             return {r["user_id"]: dict(r) for r in rows}
 
     async def get_user_stats_for_period(self, user_id: int, guild_id: int, days: int) -> dict:

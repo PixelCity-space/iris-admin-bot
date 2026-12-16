@@ -15,7 +15,11 @@ class ExportCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.db = bot.db
-        self.exporter = ServerExporter(bot.db, bot.voice_tracker)
+        self.exporter = ServerExporter(
+            bot.db,
+            bot.voice_tracker,
+            activity_buffer=getattr(getattr(bot, "activity_tracker", None), "buffer", None),
+        )
 
     @staticmethod
     def _build_export_summary_embed(

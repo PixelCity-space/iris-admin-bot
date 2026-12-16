@@ -14,6 +14,7 @@ class ActivityProcessor:
     _compiled_patterns: list[re.Pattern] = []
     _repeat_char_re: re.Pattern = re.compile(r"(.)\1{2,}")
     _edge_punct_re: re.Pattern = re.compile(r"^[\W_]+|[\W_]+$")
+    _url_re: re.Pattern = re.compile(r"https?://\S+", re.IGNORECASE)
 
     @classmethod
     def _get_media_patterns(cls) -> list[re.Pattern]:
@@ -28,7 +29,10 @@ class ActivityProcessor:
         normalized = normalized_content if normalized_content is not None else " ".join((content or "").split())
         if not normalized:
             return ""
-        collapsed_chars = cls._repeat_char_re.sub(r"\1\1\1", normalized)
+        text_only = cls._url_re.sub("", normalized).strip()
+        if not text_only:
+            return ""
+        collapsed_chars = cls._repeat_char_re.sub(r"\1\1\1", text_only)
         unique_words: dict[str, None] = {}
         for word in collapsed_chars.split():
             token = cls._edge_punct_re.sub("", word.lower())
@@ -54,10 +58,33 @@ class ActivityProcessor:
         return any(pattern.search(content) for pattern in cls._get_media_patterns())
 
     @classmethod
+    def extract_message_content(cls, message: discord.Message | None) -> str:
+        """Return message text, falling back to forwarded message_snapshots when content is empty."""
+        if not message:
+            return ""
+        content = getattr(message, "content", "") or ""
+        if content.strip():
+            return content
+        snapshots = getattr(message, "message_snapshots", None) or ()
+        snap_parts = [
+            (getattr(snap, "content", "") or "").strip()
+            for snap in snapshots
+            if getattr(snap, "content", None)
+        ]
+        return "\n".join(p for p in snap_parts if p)
+
+    @classmethod
     def is_media(cls, message: discord.Message | None) -> bool:
         if not message:
             return False
-        if message.attachments:
+        if getattr(message, "attachments", None):
             return True
-        return cls.contains_media(message.content)
+        if cls.contains_media(getattr(message, "content", "") or ""):
+            return True
+        for snap in getattr(message, "message_snapshots", None) or ():
+            if getattr(snap, "attachments", None):
+                return True
+            if cls.contains_media(getattr(snap, "content", "") or ""):
+                return True
+        return False
 

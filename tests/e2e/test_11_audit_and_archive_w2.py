@@ -9,7 +9,23 @@ from iris.config import Config
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
+from iris.ui.logging import LogCardView, LogField
 from tests.e2e.fakes import FakeInteraction, FakeMessage
+
+
+def _log_card_texts(msg: FakeMessage) -> list[str]:
+    assert msg.view is not None and not msg.embeds
+    container = msg.view.children[0]
+    assert isinstance(container, discord.ui.Container)
+    texts: list[str] = []
+    for item in container.children:
+        if isinstance(item, discord.ui.TextDisplay):
+            texts.append(item.content)
+        elif isinstance(item, discord.ui.Section):
+            for child in item.children:
+                if isinstance(child, discord.ui.TextDisplay):
+                    texts.append(child.content)
+    return texts
 
 
 class FakeEmoji:
@@ -33,7 +49,7 @@ async def test_scenario_76_member_nick_update_logs_while_status_noop_does_not(e2
     after_nick = SimpleNamespace(id=alice.id, name="alice", bot=False, nick="NewNick", roles=alice.roles, display_avatar=alice.display_avatar, mention=alice.mention)
     await cog.on_member_update(before_nick, after_nick)
     assert len(refs["logs"].messages) == 1
-    assert any("OldNick" in f.value and "NewNick" in f.value for f in refs["logs"].messages[0].embeds[0].fields)
+    assert any("OldNick" in t and "NewNick" in t for t in _log_card_texts(refs["logs"].messages[0]))
 
     # Same nick & roles -> should emit nothing.
     await cog.on_member_update(after_nick, after_nick)
@@ -59,7 +75,7 @@ async def test_scenario_77_ban_and_unban_attach_moderator_and_ignore_bots(e2e_en
 
     assert len(refs["logs"].messages) == 2
     for msg in refs["logs"].messages:
-        assert any(mod_x.mention in f.value for f in msg.embeds[0].fields)
+        assert any(mod_x.mention in t for t in _log_card_texts(msg))
 
 
 async def test_scenario_78_role_create_and_channel_update_delete_log_actor(e2e_env):
@@ -83,7 +99,7 @@ async def test_scenario_78_role_create_and_channel_update_delete_log_actor(e2e_e
     await cog.on_guild_channel_delete(temp_chan)
 
     assert len(refs["logs"].messages) == 3
-    assert any("general" in f.value and "chat" in f.value for f in refs["logs"].messages[1].embeds[0].fields)
+    assert any("general" in t and "chat" in t for t in _log_card_texts(refs["logs"].messages[1]))
 
 
 async def test_scenario_79_bulk_emoji_update_logs_create_rename_and_delete(e2e_env):
@@ -97,7 +113,7 @@ async def test_scenario_79_bulk_emoji_update_logs_create_rename_and_delete(e2e_e
     await cog.on_guild_emojis_update(guild, [e_old, e_del], [e_renamed, e_new])
 
     assert len(refs["logs"].messages) == 3
-    all_desc = " ".join(m.embeds[0].description for m in refs["logs"].messages)
+    all_desc = " ".join(" ".join(_log_card_texts(m)) for m in refs["logs"].messages)
     assert "fresh_emoji" in all_desc and "removed_emoji" in all_desc
 
 
@@ -111,9 +127,9 @@ async def test_scenario_80_slash_command_completion_logs_name_and_options(e2e_en
     await cog.on_app_command_completion(inter, cmd)
 
     assert len(refs["logs"].messages) == 1
-    embed = refs["logs"].messages[0].embeds[0]
-    assert "top" in embed.description
-    assert any("weekly" in f.value for f in embed.fields)
+    texts = _log_card_texts(refs["logs"].messages[0])
+    assert "top" in texts[0]
+    assert any("weekly" in t for t in texts)
 
 
 async def test_scenario_81_log_channel_delete_and_edit_do_not_recurse(e2e_env):
@@ -186,7 +202,7 @@ async def test_scenario_98_bulk_emoji_audit_logs_single_request_and_reaction_ski
 
     assert audit_calls["count"] == 1
     assert len(refs["logs"].messages) == 6
-    assert all(m.embeds[0].author.name == f"@{mod_x.name}" for m in refs["logs"].messages)
+    assert all(f"@{mod_x.name}" in _log_card_texts(m)[0] for m in refs["logs"].messages)
 
     # Archived message author resolves from PostgreSQL without hitting Discord fetch_message REST API.
     await db.archive.insert_message(9501, guild.id, refs["general"].id, bob.id, bob.name, False, "old post", "", now)
@@ -256,3 +272,49 @@ async def test_scenario_100_stage2_returned_at_cache_skips_repeat_db_reads(e2e_e
 
     assert refs["r_s2"] in charlie.roles
     assert calls["count"] == 0
+
+
+async def test_log_card_v2_layout_mentions_and_budget(e2e_env):
+    bot, guild, _db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    cog = LoggingCog(bot)
+
+    # 1. Long edit diff (>1024 chars) is preserved beyond old embed 1024-char limit, mentions suppressed.
+    long_before = "A" * 1400
+    long_after = "B" * 1400
+    before_msg = FakeMessage(9701, refs["general"], alice, content=long_before)
+    edit_payload = SimpleNamespace(
+        guild_id=guild.id,
+        channel_id=refs["general"].id,
+        message_id=9701,
+        cached_message=before_msg,
+        data={"content": long_after},
+    )
+    await cog.on_raw_message_edit(edit_payload)
+    assert len(refs["logs"].messages) == 1
+    sent = refs["logs"].messages[0]
+    assert sent.allowed_mentions is not None and sent.allowed_mentions.users is False
+    container = sent.view.children[0]
+    assert isinstance(container, discord.ui.Container)
+    assert isinstance(container.children[0], discord.ui.Section)
+    assert isinstance(container.children[0].accessory, discord.ui.Thumbnail)
+    texts = _log_card_texts(sent)
+    assert long_before in texts[1] and long_after in texts[2]
+    assert sent.components and sent.components[0]["type"] == 17
+
+    # 2. Extreme payload (>5000 chars) is cleanly budgeted below Discord's 4000-char v2 limit.
+    huge_view = LogCardView(
+        title="**Message edited**",
+        color=Config.COLOR_WARNING,
+        actor_name="@alice",
+        fields=[
+            LogField("Before", "X" * 3000),
+            LogField("After", "Y" * 3000),
+        ],
+    )
+    huge_container = huge_view.children[0]
+    assert isinstance(huge_container, discord.ui.Container)
+    assert isinstance(huge_container.children[0], discord.ui.TextDisplay)
+    total_chars = sum(len(item.content) for item in huge_container.children if isinstance(item, discord.ui.TextDisplay))
+    assert total_chars <= 3900
+    assert huge_view.to_components()[0]["type"] == 17

@@ -228,6 +228,13 @@ class ActivityBuffer:
         )
         self._maybe_schedule_flush()
 
+    def get_pending_user_ids(self, guild_id: int, days: int | None) -> set[int]:
+        """Return user_ids that have buffered activity increments matching the given guild/window."""
+        if days is None:
+            return {e.user_id for e in self.user_updates.values() if e.guild_id == guild_id}
+        cutoff = utc_today() - datetime.timedelta(days=days)
+        return {e.user_id for e in self.daily_updates.values() if e.guild_id == guild_id and e.date >= cutoff}
+
     def apply_to_leaderboard_data(
         self,
         guild_id: int,

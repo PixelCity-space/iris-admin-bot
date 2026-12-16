@@ -73,6 +73,11 @@ def _new_action_row() -> ActionRow[Any]:
     return ActionRow()
 
 
+_MAX_BUTTONS_PER_ROW = 5
+_MAX_ACTION_ROWS = 5
+_MAX_BUTTONS_PER_PANEL = _MAX_BUTTONS_PER_ROW * _MAX_ACTION_ROWS
+
+
 def build_reaction_role_panel_view(
     config_data: dict,
     mappings: list[dict],
@@ -114,15 +119,23 @@ def build_reaction_role_panel_view(
                 quote_prefix = ">>> " if list_quote else ""
                 container.add_item(TextDisplay(quote_prefix + "\n".join(lines)))
     else:
-        row_size = min(max(int(config_data.get("row_size", 5)), 1), 5)
+        row_size = min(max(int(config_data.get("row_size", _MAX_BUTTONS_PER_ROW)), 1), _MAX_BUTTONS_PER_ROW)
+        rows: list[ActionRow[Any]] = []
         current_row = _new_action_row()
-        for m_idx, mapping in enumerate(mappings):
+        button_count = 0
+        for mapping in mappings:
             role_id = mapping.get("role_id")
             if not role_id:
                 continue
-            if m_idx > 0 and m_idx % row_size == 0:
-                container.add_item(current_row)
+            if len(current_row.children) >= row_size:
+                rows.append(current_row)
                 current_row = _new_action_row()
+            button_count += 1
+            if len(rows) >= _MAX_ACTION_ROWS or button_count > _MAX_BUTTONS_PER_PANEL:
+                raise ValueError(
+                    f"Button panel {config_data.get('identifier')!r} exceeds Discord's limit of "
+                    f"{_MAX_ACTION_ROWS} action rows / {_MAX_BUTTONS_PER_PANEL} buttons"
+                )
             raw_style = mapping.get("style")
             style_str = (raw_style if raw_style is not None else "secondary").lower()
             if style_str not in BUTTON_STYLE_MAP:
@@ -139,7 +152,9 @@ def build_reaction_role_panel_view(
                 )
             )
         if len(current_row.children) > 0:
-            container.add_item(current_row)
+            rows.append(current_row)
+        for row in rows:
+            container.add_item(row)
 
     image = config_data.get("image")
     if image:

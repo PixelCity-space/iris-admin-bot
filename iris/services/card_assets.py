@@ -75,7 +75,7 @@ async def fetch_image(
                 while len(_REMOTE_IMAGE_CACHE) > 16:
                     _REMOTE_IMAGE_CACHE.popitem(last=False)
         return data
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+    except (TimeoutError, aiohttp.ClientError, OSError) as e:
         log.error(f"Failed to fetch image from {url}: {type(e).__name__}: {e}", exc_info=True)
     return None
 

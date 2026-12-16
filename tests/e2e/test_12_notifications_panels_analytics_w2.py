@@ -178,7 +178,7 @@ async def test_scenario_88_server_analysis_bar_charts_and_empty_period_notice(e2
 
     # Populate messages and voice sessions, then render all 3 bar chart modes!
     now = datetime.datetime.now(datetime.UTC)
-    await db.archive.insert_message(1, guild.id, refs["general"].id, alice.id, alice.name, False, "hello", "", now)
+    await db.activity.record_message_activity(alice.id, guild.id, refs["general"].id, points=1.0)
     await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=20), 2.0, False, None)
     await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, 2.0, False, None, True)
 

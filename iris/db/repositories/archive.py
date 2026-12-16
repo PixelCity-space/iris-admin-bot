@@ -126,6 +126,28 @@ class ArchiveRepository(BaseRepository):
                 "timestamp": row["timestamp"],
             }
 
+    async def get_messages_batch(self, message_ids: list[int]) -> dict[int, dict]:
+        """Fetch multiple archived messages in a single query keyed by message_id."""
+        if not message_ids:
+            return {}
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT message_id, user_id, username, is_bot, content, attachments, timestamp "
+                "FROM messages WHERE message_id = ANY($1::bigint[])",
+                list(message_ids),
+            )
+            return {
+                int(r["message_id"]): {
+                    "user_id": r["user_id"],
+                    "username": r["username"],
+                    "is_bot": bool(r["is_bot"]),
+                    "content": r["content"],
+                    "attachments": r["attachments"],
+                    "timestamp": r["timestamp"],
+                }
+                for r in rows
+            }
+
     async def prune_database(self, retention_days: int | None = None) -> int:
         if not retention_days or retention_days <= 0:
             return 0

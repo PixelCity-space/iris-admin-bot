@@ -20,6 +20,21 @@ from iris.services.elites import ElitesService
 from tests.e2e.fakes import FakeInteraction, FakeMessage, move_member_voice
 
 
+def _log_card_texts(msg: FakeMessage) -> list[str]:
+    assert msg.view is not None and not msg.embeds
+    container = msg.view.children[0]
+    assert isinstance(container, discord.ui.Container)
+    texts: list[str] = []
+    for item in container.children:
+        if isinstance(item, discord.ui.TextDisplay):
+            texts.append(item.content)
+        elif isinstance(item, discord.ui.Section):
+            for child in item.children:
+                if isinstance(child, discord.ui.TextDisplay):
+                    texts.append(child.content)
+    return texts
+
+
 class _FakeCustomEmoji:
     def __init__(self, emoji_id: int, name: str, animated: bool = False):
         self.id = emoji_id
@@ -550,7 +565,7 @@ async def test_w5_36_broken_panel_config_does_not_block_valid_sibling_panel(e2e_
 
 
 # ---------------------------------------------------------------------------
-# Feature: Notifications (Welcome, Leave & Boost) (37 - 39)
+# Feature Notifications - Welcome, Leave & Boost (37 - 39)
 # ---------------------------------------------------------------------------
 
 
@@ -651,7 +666,7 @@ async def test_w5_40_buffered_message_edited_then_deleted_recovers_edited_conten
     try:
         msg = FakeMessage(94001, refs["general"], alice, content="typo")
         await archive_cog.on_message(msg)
-        assert len(archive_cog._pending_messages) == 1
+        assert len(bot.archive.pending_messages) == 1
 
         edit_payload = SimpleNamespace(
             guild_id=guild.id,
@@ -666,7 +681,7 @@ async def test_w5_40_buffered_message_edited_then_deleted_recovers_edited_conten
         )
 
         assert len(refs["logs"].messages) == 1
-        assert refs["logs"].messages[0].embeds[0].fields[0].value == "fixed text"
+        assert _log_card_texts(refs["logs"].messages[0])[1].endswith("\nfixed text")
     finally:
         await archive_cog.cog_unload()
 
@@ -697,7 +712,7 @@ async def test_w5_41_edit_while_message_edit_log_disabled_still_updates_archive_
     )
 
     assert len(refs["logs"].messages) == 1
-    assert refs["logs"].messages[0].embeds[0].fields[0].value == "updated"
+    assert _log_card_texts(refs["logs"].messages[0])[1].endswith("\nupdated")
 
 
 async def test_w5_42_channel_topic_only_change_ignored_while_rename_logs_moderator(e2e_env):
@@ -721,7 +736,7 @@ async def test_w5_42_channel_topic_only_change_ignored_while_rename_logs_moderat
     renamed = SimpleNamespace(id=refs["general"].id, guild=guild, name="lobby", mention="#lobby", category=None, slowmode_delay=10)
     await log_cog.on_guild_channel_update(same_name, renamed)
     assert len(refs["logs"].messages) == 1
-    assert refs["logs"].messages[0].embeds[0].author.name == "@mod"
+    assert "@mod" in _log_card_texts(refs["logs"].messages[0])[0]
 
 
 async def test_w5_43_nick_set_and_clear_logged_while_same_channel_mute_emits_no_voice_switch(e2e_env):

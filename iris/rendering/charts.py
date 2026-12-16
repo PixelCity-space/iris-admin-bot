@@ -90,11 +90,11 @@ def draw_peak_heatmap(data, title, x_label, y_label, day_names, cbar_label="Even
             )
 
     ax.set_xticks(range(24))
-    ax.set_yticks(range(7), labels=y_labels)
+    ax.set_yticks(range(7), labels=y_labels, parse_math=False)
     ax.grid(False)
-    ax.set_title(title, fontsize=16, pad=20)
-    ax.set_xlabel(x_label, fontsize=12)
-    ax.set_ylabel(y_label, fontsize=12)
+    ax.set_title(title, fontsize=16, pad=20, parse_math=False)
+    ax.set_xlabel(x_label, fontsize=12, parse_math=False)
+    ax.set_ylabel(y_label, fontsize=12, parse_math=False)
 
     return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=120))
 
@@ -120,29 +120,34 @@ def draw_voice_usage_bars(data, title, x_label, y_label, min_suffix="m") -> io.B
 
     fig = Figure(figsize=(12, 6), layout="constrained")
     ax = fig.add_subplot(111)
-    bars = ax.barh(channels, minutes, color=colors)
+    y_positions = list(range(len(channels)))
+    bars = ax.barh(y_positions, minutes, color=colors)
+    ax.set_yticks(y_positions, labels=channels, parse_math=False)
     ax.invert_yaxis()
 
+    max_val = max(minutes) if minutes else 0.0
+    label_offset = max(0.05, max_val * 0.015) if max_val < 10 else max(1.0, max_val * 0.015)
     for bar in bars:
         width = bar.get_width()
+        val_str = f"{width:.1f}" if 0 < width < 1 else f"{int(width)}"
         ax.text(
-            width + max(1.0, max(minutes) * 0.015),
+            width + label_offset,
             bar.get_y() + bar.get_height() / 2,
-            f"{int(width)}{min_suffix}",
+            f"{val_str}{min_suffix}",
             ha="left",
             va="center",
+            parse_math=False,
         )
 
-    max_val = max(minutes) if minutes else 0.0
     if max_val > 0:
-        ax.set_xlim(0, max_val * 1.15)
+        ax.set_xlim(0, max(max_val * 1.15, max_val + label_offset * 6, 1.0))
 
     ax.grid(axis="x", alpha=0.3, linestyle=":")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    ax.set_title(title, fontsize=16, pad=20)
-    ax.set_xlabel(x_label, fontsize=12)
-    ax.set_ylabel(y_label, fontsize=12)
+    ax.set_title(title, fontsize=16, pad=20, parse_math=False)
+    ax.set_xlabel(x_label, fontsize=12, parse_math=False)
+    ax.set_ylabel(y_label, fontsize=12, parse_math=False)
 
     return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=120))
 
@@ -177,9 +182,9 @@ def draw_user_activity_chart(
     color_voice = "#f1c40f"
     ax2.plot(dates, voice, marker="s", color=color_voice, linewidth=1.5, linestyle="--", label=voice_label)
 
-    ax1.set_title(title, fontsize=14, pad=15)
-    ax1.set_ylabel(y_points_label, color=color_points, fontsize=10)
-    ax2.set_ylabel(y_voice_label, color=color_voice, fontsize=10)
+    ax1.set_title(title, fontsize=14, pad=15, parse_math=False)
+    ax1.set_ylabel(y_points_label, color=color_points, fontsize=10, parse_math=False)
+    ax2.set_ylabel(y_voice_label, color=color_voice, fontsize=10, parse_math=False)
 
     ax1.grid(True, alpha=0.3, linestyle=":")
     ax1.legend(loc="upper left")

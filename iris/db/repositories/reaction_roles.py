@@ -23,3 +23,11 @@ class ReactionRolesRepository(BaseRepository):
                     message_id = EXCLUDED.message_id
             """, guild_id, identifier, channel_id, message_id)
 
+    async def delete_reaction_role_message(self, guild_id: int, identifier: str) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM reaction_role_messages WHERE guild_id = $1 AND identifier = $2",
+                guild_id,
+                identifier,
+            )
+

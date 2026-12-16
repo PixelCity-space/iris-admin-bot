@@ -17,32 +17,46 @@ class VoiceSession:
     is_streaming: bool
     stream_name: str | None
     is_qualified: bool
+    channel_id: int = 0
 
 
 class VoiceRules:
     """Evaluates voice channel peer presence, point tiers, and basic-member qualification."""
 
     @staticmethod
-    def get_channel_human_main_ids(channel) -> set[int]:
-        """Collect unique non-bot main user IDs currently in a voice channel."""
+    def _is_member_deafened(member: discord.Member) -> bool:
+        voice = getattr(member, "voice", None)
+        return bool(voice and (getattr(voice, "self_deaf", False) or getattr(voice, "deaf", False)))
+
+    @classmethod
+    def get_channel_human_main_ids(cls, channel) -> set[int]:
+        """Collect unique non-bot, non-deafened main user IDs currently in a voice channel."""
         if not channel:
             return set()
+        members = getattr(channel, "members", ())
+        if getattr(channel, "type", None) == discord.ChannelType.stage_voice:
+            has_speaker = any(
+                not m.bot
+                and not cls._is_member_deafened(m)
+                and not getattr(getattr(m, "voice", None), "suppress", False)
+                for m in members
+            )
+            if not has_speaker:
+                return set()
         return {
             Config.get_main_id(m.id)
-            for m in getattr(channel, "members", ())
-            if not m.bot
+            for m in members
+            if not m.bot and not cls._is_member_deafened(m)
         }
 
-    @staticmethod
-    def has_human_peer(channel, main_id: int, human_main_ids: set[int] | None = None) -> bool:
+    @classmethod
+    def has_human_peer(cls, channel, main_id: int, human_main_ids: set[int] | None = None) -> bool:
         if not channel:
             return False
         if human_main_ids is not None:
             return len(human_main_ids) > 1 or (len(human_main_ids) == 1 and main_id not in human_main_ids)
-        return any(
-            not m.bot and Config.get_main_id(m.id) != main_id
-            for m in getattr(channel, "members", ())
-        )
+        resolved = cls.get_channel_human_main_ids(channel)
+        return len(resolved) > 1 or (len(resolved) == 1 and main_id not in resolved)
 
     @staticmethod
     def _is_active_member_voice(member: discord.Member | None) -> bool:
@@ -87,6 +101,8 @@ class VoiceRules:
 
         if not cls.has_human_peer(ch, main_id, human_main_ids=human_main_ids):
             return 0, 0, 0, None, False, "Solo"
+        if getattr(member.voice, "suppress", False):
+            return 0, 0, 0, None, False, "Stage Listener"
 
         base: float = 1 if (member.voice.self_mute or member.voice.mute) else Config.POINTS_VOICE
         desc = "Muted" if base == 1 else "Voice"
@@ -166,6 +182,8 @@ class VoiceRules:
             return False
         if member is None or member.voice is None or member.voice.channel is None:
             return False
+        if getattr(member.voice, "suppress", False):
+            return False
         if member.voice.self_mute or member.voice.mute:
             return False
         ch = member.voice.channel
@@ -176,4 +194,12 @@ class VoiceRules:
                 human_main_ids = cls.get_channel_human_main_ids(ch)
                 channel_humans_cache[ch.id] = human_main_ids
         return cls.has_human_peer(ch, Config.get_main_id(member.id), human_main_ids=human_main_ids)
+
+    @classmethod
+    def is_any_qualified(
+        cls,
+        members: list[discord.Member],
+        channel_humans_cache: dict[int, set[int]] | None = None,
+    ) -> bool:
+        return any(cls.is_qualified(m, channel_humans_cache=channel_humans_cache) for m in members)
 

@@ -68,30 +68,36 @@ class PresenceCog(commands.Cog):
 
             elif category == "elites":
                 gid = Config.GUILD_ID
+                epoch = self.db.get_epoch("elites", gid)
                 now_mono = time.monotonic()
                 if (
                     self._elites_cache is not None
-                    and self._elites_cache[0] == (gid,)
+                    and self._elites_cache[0] == (gid, epoch)
                     and (now_mono - self._elites_cache[1]) < _PRESENCE_CACHE_TTL_SECONDS
                 ):
                     elites = self._elites_cache[2]
                 else:
                     elites = await self.db.elites.get_last_elites(gid)
                     if elites:
-                        self._elites_cache = ((gid,), now_mono, elites)
+                        self._elites_cache = ((gid, epoch), now_mono, elites)
 
                 if elites:
-                    cat, uid = random.choice(list(elites.items()))
                     labels = get_category_labels()
-                    if cat not in labels:
-                        raise KeyError(f"Unknown elite category {cat!r} in elite_history for guild {gid}")
-                    user = self.bot.get_user(uid)
-                    name = user.display_name if user else Messages.LB_UNKNOWN_USER.format(id=uid)
-                    cat_name = labels[cat]
-                    activity = discord.Activity(
-                        type=discord.ActivityType.watching,
-                        name=Messages.PRESENCE_PRAISING_ELITE.replace("{user}", name).replace("{category}", cat_name),
-                    )
+                    valid_elites = {cat: uid for cat, uid in elites.items() if cat in labels}
+                    if valid_elites:
+                        cat, uid = random.choice(list(valid_elites.items()))
+                        guild = self.bot.get_guild(gid)
+                        member = guild.get_member(uid) if guild else None
+                        user = member or self.bot.get_user(uid)
+                        name = user.display_name if user else Messages.LB_UNKNOWN_USER.format(id=uid)
+                        cat_name = labels[cat]
+                        activity = discord.Activity(
+                            type=discord.ActivityType.watching,
+                            name=Messages.PRESENCE_PRAISING_ELITE.replace("{user}", name).replace("{category}", cat_name),
+                        )
+                    else:
+                        log.debug(f"No active Elite categories found in elite_history for guild {gid}; falling back to sassy.")
+                        category = "sassy"
                 else:
                     category = "sassy"
 
@@ -150,7 +156,7 @@ class PresenceCog(commands.Cog):
         if self.bot.startup_reconciled is not None and self.bot.get_cog("EventsCog") is not None:
             try:
                 await asyncio.wait_for(self.bot.startup_reconciled.wait(), timeout=60.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 log.warning("PresenceCog startup wait timed out waiting for EventsCog reconciliation.")
 
 

@@ -10,20 +10,20 @@ from PIL import Image, ImageDraw
 
 from iris.config import Config
 from iris.db import telemetry as db_telemetry
+from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
-from iris.discord.cogs.analytics import AnalyticsCog
 from iris.rendering.cards import (
     _OUTER_CARD_CACHE,
     _PREPARED_BG_CACHE,
     _fit_text,
     _load_font,
 )
-from iris.services.card_assets import _normalize_avatar_url, get_welcome_card
 from iris.rendering.charts import draw_user_activity_chart
 from iris.services.activity import ActivityTracker
+from iris.services.card_assets import _normalize_avatar_url, get_welcome_card
 from iris.services.exporter import build_server_section
 from iris.services.voice_rules import VoiceSession
 from iris.services.voice_tracker import VoiceTracker
@@ -41,11 +41,11 @@ async def test_archive_cog_live_batch_buffering_and_flush(e2e_env):
             msg = FakeMessage(20000 + i, refs["general"], alice, content=f"buffered {i}")
             await cog.on_message(msg)
 
-        assert len(cog._pending_messages) == 4
+        assert len(bot.archive.pending_messages) == 4
         assert await db.archive.get_message(20001) is None
 
         await cog.flush_pending_messages()
-        assert len(cog._pending_messages) == 0
+        assert len(bot.archive.pending_messages) == 0
         for i in range(1, 5):
             row = await db.archive.get_message(20000 + i)
             assert row is not None and row["content"] == f"buffered {i}"
@@ -636,10 +636,10 @@ async def test_domain_epochs_chart_quantization_voice_skip_and_archive_in_buffer
             )
         )
         assert flush_calls["count"] == 0
-        pending = await archive_cog.resolve_pending_message(88001)
+        pending = await bot.archive.resolve_pending_message(88001)
         assert pending is not None and pending["content"] == "after edit"
     finally:
-        archive_cog._pending_messages.clear()
+        bot.archive.pending_messages.clear()
         await archive_cog.cog_unload()
 
 

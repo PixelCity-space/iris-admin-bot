@@ -1,5 +1,6 @@
 import os
 import random
+from typing import Any
 
 import aiohttp
 import discord
@@ -45,6 +46,11 @@ class NotificationService:
             return member.guild.icon.url if member.guild.icon else None
         return value
 
+    @staticmethod
+    def _allowed_mentions(member: discord.Member) -> discord.AllowedMentions:
+        """Allow pinging only the target member while blocking @everyone/@here/role injection."""
+        return discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=member.id)])
+
     @classmethod
     async def _send_fallback_greeting(
         cls,
@@ -56,7 +62,10 @@ class NotificationService:
         member_count: int | None = None,
     ) -> None:
         try:
-            await channel.send(content=cls._fallback_greeting(config, member, boost_count, boost_tier, member_count))
+            await channel.send(
+                content=cls._fallback_greeting(config, member, boost_count, boost_tier, member_count),
+                allowed_mentions=cls._allowed_mentions(member),
+            )
         except Exception as fb_err:
             log.error(f"Failed to send fallback greeting in {channel.id}: {fb_err}", exc_info=True)
 
@@ -120,7 +129,8 @@ class NotificationService:
     ) -> None:
         try:
             greeting = cls._fmt(config.get("greeting", ""), member, boost_count, boost_tier, member_count)
-            bg_urls = config.get("images", [])
+            raw_images = config.get("images", [])
+            bg_urls = [raw_images] if isinstance(raw_images, str) else list(raw_images or [])
 
             main_text = cls._fmt(config.get("card_main_text", "{user.name}"), member, boost_count, boost_tier, member_count)
             sub_text = cls._fmt(config.get("card_sub_text", ""), member, boost_count, boost_tier, member_count)
@@ -136,7 +146,11 @@ class NotificationService:
             )
 
             file = discord.File(fp=image_buffer, filename="notification.png")
-            await channel.send(content=greeting or None, file=file)
+            await channel.send(
+                content=greeting or None,
+                file=file,
+                allowed_mentions=cls._allowed_mentions(member),
+            )
             log.info(f"Sent image notification for {member.display_name} ({member.id}) to #{getattr(channel, 'name', channel.id)}.")
         except (aiohttp.ClientError, discord.HTTPException, OSError, TimeoutError) as e:
             log.error(
@@ -231,10 +245,14 @@ class NotificationService:
                 embed.set_footer(text=footer_text, icon_url=footer_icon)
 
             greeting = cls._fmt(config.get("greeting", ""), member, boost_count, boost_tier, member_count)
+            send_kwargs: dict[str, Any] = {
+                "content": greeting or None,
+                "embed": embed,
+                "allowed_mentions": cls._allowed_mentions(member),
+            }
             if attachment_file:
-                await channel.send(content=greeting or None, embed=embed, file=attachment_file)
-            else:
-                await channel.send(content=greeting or None, embed=embed)
+                send_kwargs["file"] = attachment_file
+            await channel.send(**send_kwargs)
             log.info(f"Sent embed notification for {member.display_name} ({member.id}) to #{getattr(channel, 'name', channel.id)}.")
         except (aiohttp.ClientError, discord.HTTPException, OSError, TimeoutError) as e:
             log.error(

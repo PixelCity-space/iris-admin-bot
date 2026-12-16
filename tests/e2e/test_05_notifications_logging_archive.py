@@ -15,6 +15,21 @@ from iris.services.notifications import NotificationService
 from tests.e2e.fakes import FakeMessage
 
 
+def _log_card_texts(msg: FakeMessage) -> list[str]:
+    assert msg.view is not None and not msg.embeds
+    container = msg.view.children[0]
+    assert isinstance(container, discord.ui.Container)
+    texts: list[str] = []
+    for item in container.children:
+        if isinstance(item, discord.ui.TextDisplay):
+            texts.append(item.content)
+        elif isinstance(item, discord.ui.Section):
+            for child in item.children:
+                if isinstance(child, discord.ui.TextDisplay):
+                    texts.append(child.content)
+    return texts
+
+
 async def test_scenario_31_member_join_records_history_and_sends_welcome_card(e2e_env):
     bot, guild, db, refs = e2e_env
     dan = guild.add_member(444, "dan", display_name="Dan")
@@ -110,9 +125,8 @@ async def test_scenario_35_uncached_delete_recovers_from_archive_and_ignores_bot
         SimpleNamespace(guild_id=guild.id, channel_id=refs["general"].id, message_id=7001, cached_message=None)
     )
     assert len(refs["logs"].messages) == 1
-    embed = refs["logs"].messages[0].embeds[0]
-    field_vals = " ".join(f.value for f in embed.fields)
-    assert "secret text" in field_vals and "https://img/a.png" in field_vals
+    card_text = " ".join(_log_card_texts(refs["logs"].messages[0]))
+    assert "secret text" in card_text and "https://img/a.png" in card_text
 
 
 async def test_scenario_36_cached_image_only_delete_preserves_attachment_urls(e2e_env):
@@ -126,8 +140,7 @@ async def test_scenario_36_cached_image_only_delete_preserves_attachment_urls(e2
         SimpleNamespace(guild_id=guild.id, channel_id=refs["general"].id, message_id=7010, cached_message=cached_msg)
     )
     assert len(refs["logs"].messages) == 1
-    embed = refs["logs"].messages[0].embeds[0]
-    assert any("photo.png" in f.value for f in embed.fields)
+    assert any("photo.png" in t for t in _log_card_texts(refs["logs"].messages[0]))
 
 
 async def test_scenario_37_uncached_edit_to_empty_text_updates_archive_and_logs(e2e_env):

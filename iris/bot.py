@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 import os
 import sys
 import traceback
@@ -12,6 +11,7 @@ from iris.config import Config, Messages, log
 from iris.db import DBManager
 from iris.discord.base import send_interaction_error
 from iris.services.activity import ActivityTracker
+from iris.services.archive import ArchiveService
 from iris.services.game_tracker import GameTracker
 from iris.services.inactivity import InactivityService
 from iris.services.stats import StatsEngine
@@ -34,6 +34,7 @@ class IrisBot(commands.Bot):
 
         self.db = DBManager()
         self.activity_tracker = ActivityTracker(self)
+        self.archive = ArchiveService(self)
         self.tracker = GameTracker(self.db, self)
         self.inactivity = InactivityService(self)
         self.voice_tracker = VoiceTracker(self)
@@ -118,15 +119,11 @@ class IrisBot(commands.Bot):
         except Exception as e:
             log.error(f"Error flushing pending activity on shutdown: {type(e).__name__}: {e}", exc_info=True)
 
-        archive_cog = self.get_cog("ArchiveCog")
-        flush_fn = getattr(archive_cog, "flush_pending_messages", None)
-        if callable(flush_fn):
-            try:
-                res = flush_fn()
-                if inspect.isawaitable(res):
-                    await res
-            except Exception as e:
-                log.error(f"Error flushing archived messages on shutdown: {type(e).__name__}: {e}", exc_info=True)
+        try:
+            if self.archive.has_pending:
+                await self.archive.flush()
+        except Exception as e:
+            log.error(f"Error flushing archived messages on shutdown: {type(e).__name__}: {e}", exc_info=True)
 
         try:
             if self.http_session is not None and not self.http_session.closed:

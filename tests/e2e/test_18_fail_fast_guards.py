@@ -20,14 +20,13 @@ from iris.config import Config, Messages, i18n
 from iris.config.logging import configure_log_level
 from iris.config.logging import log as activity_log
 from iris.config.store import read_config_json
+from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
 from iris.discord.cogs.logging import LoggingCog
-from iris.discord.cogs.reaction_roles import ReactionRolesCog
-from iris.services.reaction_roles import ReactionRolesService
-from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.presence import PresenceCog
+from iris.discord.cogs.reaction_roles import ReactionRolesCog
 from iris.discord.cogs.stats import StatsCog
 from iris.discord.role_provisioning import sync_elite_roles
 from iris.discord.role_sync import safe_edit_member_roles
@@ -36,6 +35,7 @@ from iris.rendering.charts import draw_peak_heatmap
 from iris.services.analytics import AnalyticsService
 from iris.services.exporter import ServerExporter
 from iris.services.notifications import NotificationService
+from iris.services.reaction_roles import ReactionRolesService
 from iris.services.voice_tracker import VoiceTracker
 from iris.ui.icons import Icons
 from iris.ui.panels import build_reaction_role_panel_view
@@ -96,7 +96,7 @@ async def test_archive_flush_requeues_batch_on_db_failure(e2e_env, monkeypatch):
     try:
         msg = FakeMessage(30001, refs["general"], alice, content="do not lose me")
         await cog.on_message(msg)
-        assert len(cog._pending_messages) == 1
+        assert len(bot.archive.pending_messages) == 1
 
         async def fail_batch(records):
             raise RuntimeError("transient DB error")
@@ -104,13 +104,13 @@ async def test_archive_flush_requeues_batch_on_db_failure(e2e_env, monkeypatch):
         monkeypatch.setattr(db.archive, "insert_messages_batch", fail_batch)
         await cog.flush_pending_messages()
         # Message must still be queued after failed flush.
-        assert len(cog._pending_messages) == 1
-        assert cog._pending_messages[0][0] == 30001
+        assert len(bot.archive.pending_messages) == 1
+        assert bot.archive.pending_messages[0][0] == 30001
 
         # Next flush succeeds once DB recovers.
         monkeypatch.undo()
         await cog.flush_pending_messages()
-        assert len(cog._pending_messages) == 0
+        assert len(bot.archive.pending_messages) == 0
         stored = await db.archive.get_message(30001)
         assert stored is not None and stored["content"] == "do not lose me"
     finally:
@@ -621,9 +621,9 @@ def test_color_datetime_and_config_reload_fail_fast(tmp_path, monkeypatch):
 
     # Datetime helpers reject wrong types rather than passing them through untouched.
     with pytest.raises(TypeError):
-        ensure_utc("2026-12-13")  # type: ignore[arg-type]
+        ensure_utc(cast(Any, "2026-12-13"))
     with pytest.raises(TypeError):
-        to_naive_utc(datetime.date(2026, 12, 13))  # type: ignore[arg-type]
+        to_naive_utc(cast(Any, datetime.date(2026, 12, 13)))
 
     # Empty role_sync or broken reaction role mappings are caught by Config.validate().
     monkeypatch.setattr(Config, "TOKEN", "fake-token")
@@ -645,7 +645,7 @@ def test_color_datetime_and_config_reload_fail_fast(tmp_path, monkeypatch):
     monkeypatch.setattr(Config, "CONFIG_DIR", str(tmp_path))
     with pytest.raises(json.JSONDecodeError):
         Config.reload()
-    assert Config.PREFIX == orig_prefix
+    assert orig_prefix == Config.PREFIX
 
 
 async def test_query_cutoffs_rendering_and_notifications_fail_fast(e2e_env):
@@ -791,7 +791,7 @@ async def test_non_transient_db_errors_drop_poisoned_batch_and_log_error(e2e_env
         points_inc=1.0,
     )
     archive_cog = ArchiveCog(bot)
-    archive_cog._pending_messages.append(
+    bot.archive.pending_messages.append(
         (95501, guild.id, refs["general"].id, alice.id, alice.name, False, "bad", "", datetime.datetime.now(datetime.UTC))
     )
 
@@ -800,7 +800,7 @@ async def test_non_transient_db_errors_drop_poisoned_batch_and_log_error(e2e_env
         await archive_cog.flush_pending_messages()
 
     assert not bot.activity_tracker.buffer.has_pending
-    assert not archive_cog._pending_messages
+    assert not bot.archive.pending_messages
     assert any("Dropping non-transient invalid activity batch" in r.message for r in caplog.records)
     assert any("Dropping non-transient invalid archive batch" in r.message for r in caplog.records)
 

@@ -11,6 +11,8 @@ class AdminCog(commands.Cog):
         self.bot = bot
 
     async def _sync_tree(self, guild: discord.Guild, mode: str | None = None) -> str:
+        if mode not in (None, "guild", "copy", "global"):
+            raise ValueError(f"Unsupported sync mode: {mode!r} (expected 'guild', 'copy', or 'global')")
         if mode == "global":
             synced = await self.bot.tree.sync()
             return Messages.CMD_SYNC_GLOBAL.format(count=len(synced))

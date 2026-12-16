@@ -165,7 +165,7 @@ async def test_edge_05_graceful_shutdown_flushes_activity_and_archive_before_db_
 
         order: list[str] = []
         orig_flush_act = bot.activity_tracker.buffer.flush
-        orig_flush_arch = archive_cog.flush_pending_messages
+        orig_flush_arch = bot.archive.flush
         orig_db_close = db.close
 
         async def track_act():
@@ -189,11 +189,12 @@ async def test_edge_05_graceful_shutdown_flushes_activity_and_archive_before_db_
         real_bot = IrisBot.__new__(IrisBot)
         real_bot.db = db
         real_bot.activity_tracker = bot.activity_tracker
+        real_bot.archive = bot.archive
         real_bot.http_session = None
         real_bot.get_cog = lambda name: bot.cogs.get(name)
 
         monkeypatch.setattr(bot.activity_tracker.buffer, "flush", track_act)
-        monkeypatch.setattr(archive_cog, "flush_pending_messages", track_arch)
+        monkeypatch.setattr(bot.archive, "flush", track_arch)
         monkeypatch.setattr(db, "close", track_close)
         monkeypatch.setattr(commands.Bot, "close", _fake_guild_close)
 

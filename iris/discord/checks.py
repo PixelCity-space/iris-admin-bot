@@ -9,6 +9,34 @@ from discord.ext import commands
 from iris.config import Config
 
 
+def is_tracked_guild(guild_id: int | None) -> bool:
+    """Return True if guild_id matches the configured primary guild (or no guild filter is set)."""
+    if guild_id is None:
+        return False
+    return not Config.GUILD_ID or guild_id == Config.GUILD_ID
+
+
+def is_log_channel_or_thread(channel_or_id: Any, log_channel: Any, guild: Any = None) -> bool:
+    """Return True if a channel or its parent channel (for threads) is the target audit log channel."""
+    if log_channel is None or channel_or_id is None:
+        return False
+    log_cid = getattr(log_channel, "id", None)
+    if log_cid is None:
+        return False
+    if isinstance(channel_or_id, int):
+        if channel_or_id == log_cid:
+            return True
+        if guild is not None:
+            getter = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
+            resolved = getter(channel_or_id) if getter else None
+            if resolved is not None:
+                return getattr(resolved, "parent_id", None) == log_cid
+        return False
+    if getattr(channel_or_id, "id", None) == log_cid:
+        return True
+    return getattr(channel_or_id, "parent_id", None) == log_cid
+
+
 def is_channel_excluded(channel_or_id: Any, guild: Any = None) -> bool:
     """Return True if a channel, its parent channel (for threads), or its ID is excluded."""
     if channel_or_id is None:

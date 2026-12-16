@@ -173,13 +173,13 @@ class GamesRepository(BaseRepository):
             """, guild_id, cutoff)
             return [(r["user_id"], r["role_name"]) for r in rows]
 
-    async def remove_game_activities_batch(self, records: list[tuple[int, int, str]]) -> None:
-        """Batch-delete inactive game_activity rows."""
+    async def clear_bot_assigned_batch(self, records: list[tuple[int, int, str]]) -> None:
+        """Clear bot_assigned flag after inactive game role removal while preserving lifetime playtime."""
         if not records:
             return
         async with self.pool.acquire() as conn:
             await conn.executemany(
-                "DELETE FROM game_activity WHERE user_id = $1 AND guild_id = $2 AND role_name = $3",
+                "UPDATE game_activity SET bot_assigned = 0 WHERE user_id = $1 AND guild_id = $2 AND role_name = $3",
                 records,
             )
 

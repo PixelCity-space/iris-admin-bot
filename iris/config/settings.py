@@ -1,6 +1,7 @@
 """Centralized configuration loader for environment variables and domain JSON configs."""
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 from dotenv import load_dotenv
@@ -38,6 +39,7 @@ class Config:
 
     TOKEN = os.getenv("DISCORD_TOKEN")
     DATABASE_URL = os.getenv("DATABASE_URL")
+    _reload_hooks: list[Callable[[Any], None]] = []
 
     STAGE_1_ROLE_ID: int
     STAGE_2_ROLE_ID: int
@@ -227,6 +229,12 @@ class Config:
         return {k: getattr(cls, k) for k in keys if hasattr(cls, k)}
 
     @classmethod
+    def register_reload_hook(cls, hook: Callable[[Any], None]) -> None:
+        """Register a callback invoked with Config after reload or rollback."""
+        if hook not in cls._reload_hooks:
+            cls._reload_hooks.append(hook)
+
+    @classmethod
     def reload(cls) -> bool:
         """Atomically reload and validate all domain settings from config/*.json."""
         snapshot = cls._snapshot_domain_attrs()
@@ -236,10 +244,14 @@ class Config:
                 val_error = cls.validate()
                 if val_error:
                     raise ValueError(f"Config validation failed during reload: {val_error}")
+            for hook in cls._reload_hooks:
+                hook(cls)
             return True
         except Exception as e:
             for k, v in snapshot.items():
                 setattr(cls, k, v)
+            for hook in cls._reload_hooks:
+                hook(cls)
             log.error(f"Error reloading configs (rolled back to previous state): {e}", exc_info=True)
             raise
 

@@ -7,6 +7,24 @@ from iris.db.base import BaseRepository
 from iris.utils import ensure_utc, to_naive_utc, utc_now, utc_today
 
 
+def _split_utc_day_slices(start: datetime.datetime, end: datetime.datetime) -> list[tuple[datetime.date, float]]:
+    """Split [start, end) into per-UTC-date minute durations so midnight boundaries attribute accurately."""
+    slices: list[tuple[datetime.date, float]] = []
+    cur = start
+    while cur < end:
+        next_midnight = datetime.datetime.combine(
+            cur.date() + datetime.timedelta(days=1),
+            datetime.time.min,
+            tzinfo=datetime.UTC,
+        )
+        seg_end = min(end, next_midnight)
+        seg_mins = (seg_end - cur).total_seconds() / 60
+        if seg_mins > 0:
+            slices.append((cur.date(), seg_mins))
+        cur = seg_end
+    return slices
+
+
 class VoiceRepository(BaseRepository):
     async def start_voice_session(
         self,
@@ -122,7 +140,6 @@ class VoiceRepository(BaseRepository):
         out_stats: dict | None = None,
     ) -> float | None:
         """End active voice session and persist minutes, session log, and overlaps on one connection."""
-        today = utc_today()
         now_naive = to_naive_utc(now)
 
         async with self.pool.acquire() as conn:
@@ -150,30 +167,37 @@ class VoiceRepository(BaseRepository):
             stream_inc = mins if is_streaming else 0.0
             qualified_inc = mins if is_qualified else 0.0
 
+            day_slices = _split_utc_day_slices(start, now) or [(utc_today(), 0.0)]
+            ds_uids = [user_id] * len(day_slices)
+            ds_gids = [guild_id] * len(day_slices)
+            ds_cids = [channel_id] * len(day_slices)
+            ds_dates = [d for d, _ in day_slices]
+            ds_mins = [m for _, m in day_slices]
+            ds_pts = [m * rate for _, m in day_slices]
+            ds_streams = [m if is_streaming else 0.0 for _, m in day_slices]
+
             await conn.execute("""
-                WITH ua AS (
-                    INSERT INTO user_activity (
-                        user_id, guild_id, last_active,
-                        voice_minutes, qualified_voice_minutes, points_total, stream_minutes
-                    )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7)
-                    ON CONFLICT(user_id, guild_id) DO UPDATE SET
-                        last_active = EXCLUDED.last_active,
-                        voice_minutes = user_activity.voice_minutes + EXCLUDED.voice_minutes,
-                        qualified_voice_minutes = user_activity.qualified_voice_minutes + EXCLUDED.qualified_voice_minutes,
-                        points_total = user_activity.points_total + EXCLUDED.points_total,
-                        stream_minutes = user_activity.stream_minutes + EXCLUDED.stream_minutes
-                ),
-                ds AS (
-                    INSERT INTO daily_stats (user_id, guild_id, channel_id, date, voice_minutes, points, stream_minutes)
-                    VALUES ($1, $2, $8, $9, $4, $6, $7)
-                    ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
-                        voice_minutes = daily_stats.voice_minutes + EXCLUDED.voice_minutes,
-                        points = daily_stats.points + EXCLUDED.points,
-                        stream_minutes = daily_stats.stream_minutes + EXCLUDED.stream_minutes
+                INSERT INTO user_activity (
+                    user_id, guild_id, last_active,
+                    voice_minutes, qualified_voice_minutes, points_total, stream_minutes
                 )
-                SELECT 1
-            """, user_id, guild_id, now_naive, mins, qualified_inc, points, stream_inc, channel_id, today)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                    last_active = EXCLUDED.last_active,
+                    voice_minutes = user_activity.voice_minutes + EXCLUDED.voice_minutes,
+                    qualified_voice_minutes = user_activity.qualified_voice_minutes + EXCLUDED.qualified_voice_minutes,
+                    points_total = user_activity.points_total + EXCLUDED.points_total,
+                    stream_minutes = user_activity.stream_minutes + EXCLUDED.stream_minutes
+            """, user_id, guild_id, now_naive, mins, qualified_inc, points, stream_inc)
+
+            await conn.execute("""
+                INSERT INTO daily_stats (user_id, guild_id, channel_id, date, voice_minutes, points, stream_minutes)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::date[], $5::real[], $6::real[], $7::real[])
+                ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
+                    voice_minutes = daily_stats.voice_minutes + EXCLUDED.voice_minutes,
+                    points = daily_stats.points + EXCLUDED.points,
+                    stream_minutes = daily_stats.stream_minutes + EXCLUDED.stream_minutes
+            """, ds_uids, ds_gids, ds_cids, ds_dates, ds_mins, ds_pts, ds_streams)
 
             if channel_id:
                 start_naive = to_naive_utc(start)
@@ -191,8 +215,10 @@ class VoiceRepository(BaseRepository):
                         for partner_id, o_mins in partner_overlaps:
                             if partner_id == user_id or o_mins <= 0:
                                 continue
-                            overlap_records.append((user_id, partner_id, guild_id, today, o_mins))
-                            overlap_records.append((partner_id, user_id, guild_id, today, o_mins))
+                            o_start = now - datetime.timedelta(minutes=o_mins)
+                            for o_date, seg_o_mins in _split_utc_day_slices(o_start, now):
+                                overlap_records.append((user_id, partner_id, guild_id, o_date, seg_o_mins))
+                                overlap_records.append((partner_id, user_id, guild_id, o_date, seg_o_mins))
                         if overlap_records:
                             overlap_records.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
                             o_u1 = [r[0] for r in overlap_records]

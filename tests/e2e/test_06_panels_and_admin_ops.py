@@ -8,10 +8,10 @@ import discord
 
 from iris.config import Config
 from iris.discord.cogs.admin import AdminCog
-from iris.discord.cogs.presence import PresenceCog
-from iris.discord.cogs.reaction_roles import ReactionRolesCog
 from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.export import ExportCog
+from iris.discord.cogs.presence import PresenceCog
+from iris.discord.cogs.reaction_roles import ReactionRolesCog
 from tests.e2e.fakes import FakeInteraction
 
 

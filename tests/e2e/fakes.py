@@ -10,6 +10,7 @@ from discord.ext import commands
 
 from iris.db import DBManager
 from iris.services.activity import ActivityTracker
+from iris.services.archive import ArchiveService
 from iris.services.game_tracker import GameTracker
 from iris.services.inactivity import InactivityService
 from iris.services.stats import StatsEngine
@@ -97,6 +98,7 @@ class FakeVoiceState:
         deaf: bool = False,
         self_stream: bool = False,
         self_video: bool = False,
+        suppress: bool = False,
     ):
         self.channel = channel
         self.self_mute = self_mute
@@ -105,6 +107,7 @@ class FakeVoiceState:
         self.deaf = deaf
         self.self_stream = self_stream
         self.self_video = self_video
+        self.suppress = suppress
 
 
 class FakeMember:
@@ -197,6 +200,11 @@ class FakeMessage:
         files: list[discord.File] | None = None,
         created_at: datetime.datetime | None = None,
         msg_type: discord.MessageType = discord.MessageType.default,
+        allowed_mentions: discord.AllowedMentions | None = None,
+        stickers: list[Any] | None = None,
+        poll: Any = None,
+        webhook_id: int | None = None,
+        message_snapshots: list[Any] | None = None,
     ):
         self.id = message_id
         self.channel = channel
@@ -212,6 +220,11 @@ class FakeMessage:
         self.files = files or []
         self.created_at = created_at or datetime.datetime.now(datetime.UTC)
         self.type = msg_type
+        self.allowed_mentions = allowed_mentions
+        self.stickers: list[Any] = stickers or []
+        self.poll: Any = poll
+        self.webhook_id: int | None = webhook_id
+        self.message_snapshots: list[Any] = message_snapshots or []
         self.reactions_added: list[str] = []
         self.reactions: list[FakeReaction] = []
         self.edited_history: list[dict[str, Any]] = []
@@ -282,7 +295,15 @@ class FakeChannel:
     def overwrites_for(self, target: Any) -> discord.PermissionOverwrite:
         return self.overwrites.get(target, discord.PermissionOverwrite())
 
-    async def send(self, content: str | None = None, *, embed=None, file=None, view=None) -> FakeMessage:
+    async def send(
+        self,
+        content: str | None = None,
+        *,
+        embed=None,
+        file=None,
+        view=None,
+        allowed_mentions: discord.AllowedMentions | None = None,
+    ) -> FakeMessage:
         if not self.bot_permissions.send_messages:
             raise _forbidden("Missing send_messages")
         if file is not None and not self.bot_permissions.attach_files:
@@ -296,6 +317,7 @@ class FakeChannel:
             embeds=[embed] if embed else [],
             view=view,
             files=[file] if file else [],
+            allowed_mentions=allowed_mentions,
         )
         self._next_msg_id += 1
         self.messages.append(msg)
@@ -486,6 +508,7 @@ class FakeInteraction:
         self.channel_id = self.channel.id if self.channel else None
         self.type = interaction_type
         self.data = data or {}
+        self.command: Any = None
         self.response = FakeResponse(self)
         self.followup = FakeFollowup(self)
         self.deferred = False
@@ -546,6 +569,7 @@ class FakeBot:
         self.startup_reconciled: asyncio.Event | None = None
 
         self.activity_tracker = ActivityTracker(self)
+        self.archive = ArchiveService(self)
         self.tracker = GameTracker(self.db, self)
         self.inactivity = InactivityService(self)
         self.voice_tracker = VoiceTracker(self)

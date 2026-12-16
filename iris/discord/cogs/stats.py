@@ -69,8 +69,8 @@ class StatsCog(commands.Cog):
 
         now_utc = utc_now()
         joined_utc = ensure_utc(joined_at) if joined_at else None
-        tenure_days = (now_utc - joined_utc).days if joined_utc else 0
-        efficiency = profile.points / (tenure_days + 1) if tenure_days >= 0 else profile.points
+        tenure_days = max(0, (now_utc - joined_utc).days) if joined_utc else 0
+        efficiency = profile.points / (tenure_days + 1)
 
         chart_file = None
         chart_url = None
@@ -162,7 +162,7 @@ class StatsCog(commands.Cog):
                     guild, timeframe=action, live_voice_sessions=self.bot.voice_tracker.active_sessions
                 )
                 view = ModernLeaderboardView(top_10, action, guild)
-                await interaction.response.edit_message(view=view)
+                await interaction.response.edit_message(view=view, attachments=[])
                 return
 
             if action == "show_me":

@@ -185,6 +185,7 @@ async def test_w5_07_peer_deafen_vs_move_to_afk_splits_remaining_user_correctly(
     b3, a3 = move_member_voice(bob, refs["voice1"], self_deaf=True)
     await bot.voice_tracker.handle_voice_state_update(bob, b3, a3)
     assert (guild.id, bob.id) not in bot.voice_tracker.active_sessions
+    assert bot.voice_tracker.active_sessions[(guild.id, alice.id)].multiplier == 0
 
     now_ref["t"] = t0 + datetime.timedelta(minutes=20)
     b4, a4 = move_member_voice(bob, refs["afk"])
@@ -199,7 +200,7 @@ async def test_w5_07_peer_deafen_vs_move_to_afk_splits_remaining_user_correctly(
     r_alice = await db.activity.get_user_data(alice.id, guild.id)
     assert r_bob is not None and abs(r_bob["voice_minutes"] - 10.0) < 0.01
     assert r_alice is not None and abs(r_alice["voice_minutes"] - 30.0) < 0.01
-    assert abs(r_alice["points_total"] - (20.0 * Config.POINTS_VOICE)) < 0.05
+    assert abs(r_alice["points_total"] - (10.0 * Config.POINTS_VOICE)) < 0.05
 
 
 async def test_w5_08_alt_joining_second_channel_alone_preserves_mains_peer_multiplier(e2e_env, monkeypatch):

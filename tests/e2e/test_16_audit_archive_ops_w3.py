@@ -12,10 +12,25 @@ from iris.config import Config
 from iris.discord.cogs.admin import AdminCog
 from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.archive import ArchiveCog
+from iris.discord.cogs.export import ExportCog
 from iris.discord.cogs.logging import LoggingCog
 from iris.discord.cogs.presence import PresenceCog
-from iris.discord.cogs.export import ExportCog
 from tests.e2e.fakes import FakeInteraction, FakeMessage
+
+
+def _log_card_texts(msg: FakeMessage) -> list[str]:
+    assert msg.view is not None and not msg.embeds
+    container = msg.view.children[0]
+    assert isinstance(container, discord.ui.Container)
+    texts: list[str] = []
+    for item in container.children:
+        if isinstance(item, discord.ui.TextDisplay):
+            texts.append(item.content)
+        elif isinstance(item, discord.ui.Section):
+            for child in item.children:
+                if isinstance(child, discord.ui.TextDisplay):
+                    texts.append(child.content)
+    return texts
 
 
 async def test_scenario_135_missing_view_audit_log_permission_still_logs_role_and_channel_events(e2e_env):
@@ -36,8 +51,10 @@ async def test_scenario_135_missing_view_audit_log_permission_still_logs_role_an
     await cog.on_guild_channel_delete(temp_chan)
 
     assert len(refs["logs"].messages) == 2
-    assert refs["logs"].messages[0].embeds[0].author.name is None
-    assert "ephemeral-chat" in refs["logs"].messages[1].embeds[0].description
+    first_card_header = _log_card_texts(refs["logs"].messages[0])[0]
+    assert "-# @" not in first_card_header
+    assert isinstance(refs["logs"].messages[0].view.children[0].children[0], discord.ui.TextDisplay)
+    assert "ephemeral-chat" in _log_card_texts(refs["logs"].messages[1])[0]
 
 
 async def test_scenario_136_archive_disabled_skips_uncached_delete_and_log_self_filters_bot_msg(e2e_env, monkeypatch):
@@ -273,8 +290,8 @@ async def test_archive_cog_updates_edits_independently_and_coordinates_with_logg
     stored2 = await db.archive.get_message(9910)
     assert stored2 is not None and stored2["content"] == "v3"
     assert len(refs["logs"].messages) == 1
-    embed = refs["logs"].messages[0].embeds[0]
-    assert embed.fields[0].value == "v2" and embed.fields[1].value == "v3"
+    texts = _log_card_texts(refs["logs"].messages[0])
+    assert any("v2" in t for t in texts[1:-1]) and any("v3" in t for t in texts[1:-1])
 
 
 async def test_analytics_service_invalidates_cache_on_activity_epoch_bump(e2e_env, monkeypatch):

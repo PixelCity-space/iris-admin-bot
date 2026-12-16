@@ -155,6 +155,13 @@ async def ensure_schema(conn) -> None:
     """)
 
     await conn.execute("""
+        CREATE TABLE IF NOT EXISTS elite_runs (
+            guild_id BIGINT PRIMARY KEY,
+            last_run_date DATE
+        )
+    """)
+
+    await conn.execute("""
         CREATE TABLE IF NOT EXISTS voice_overlaps (
             user_id1 BIGINT,
             user_id2 BIGINT,
@@ -208,10 +215,17 @@ async def ensure_schema(conn) -> None:
     """)
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_guild_last_active ON user_activity(guild_id, last_active)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_user_activity_returned ON user_activity(guild_id) WHERE returned_at IS NOT NULL")
+    await conn.execute("DROP INDEX IF EXISTS idx_daily_stats_guild_date_cov")
     await conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_daily_stats_guild_date_cov
+        CREATE INDEX IF NOT EXISTS idx_daily_stats_guild_date_cov2
         ON daily_stats(guild_id, date)
-        INCLUDE (user_id, points, messages, reactions, voice_minutes, stream_minutes, media_count, spotify_minutes)
+        INCLUDE (user_id, channel_id, points, messages, reactions, voice_minutes, stream_minutes, media_count, spotify_minutes)
+    """)
+    await conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_daily_stats_guild_channel_msg
+        ON daily_stats(guild_id, channel_id)
+        INCLUDE (messages)
+        WHERE channel_id <> 0
     """)
     await conn.execute("DROP INDEX IF EXISTS idx_daily_stats_user_guild_date_cov")
     await conn.execute("""

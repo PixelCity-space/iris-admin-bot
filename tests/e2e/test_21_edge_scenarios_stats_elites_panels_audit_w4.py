@@ -557,9 +557,11 @@ async def test_edge_42_sequential_uncached_edits_preserve_incremental_diffs(e2e_
     await log_cog.on_raw_message_edit(p2)
 
     assert len(refs["logs"].messages) == 2
-    e1, e2 = refs["logs"].messages[0].embeds[0], refs["logs"].messages[1].embeds[0]
-    assert e1.fields[0].value == "v1" and e1.fields[1].value == "v2"
-    assert e2.fields[0].value == "v2" and e2.fields[1].value == "v3"
+    c1 = [item.content for item in _walk_components(refs["logs"].messages[0].view.children) if isinstance(item, discord.ui.TextDisplay)]
+    c2 = [item.content for item in _walk_components(refs["logs"].messages[1].view.children) if isinstance(item, discord.ui.TextDisplay)]
+    assert not refs["logs"].messages[0].embeds and not refs["logs"].messages[1].embeds
+    assert c1[1].endswith("\nv1") and c1[2].endswith("\nv2")
+    assert c2[1].endswith("\nv2") and c2[2].endswith("\nv3")
 
 
 async def test_edge_43_simultaneous_role_name_and_color_logs_once_while_perm_only_skips(e2e_env):
@@ -583,7 +585,12 @@ async def test_edge_43_simultaneous_role_name_and_color_logs_once_while_perm_onl
     )
     await log_cog.on_guild_role_update(role, role_updated)
     assert len(refs["logs"].messages) == 1
-    assert len(refs["logs"].messages[0].embeds[0].fields) == 2
+    assert not refs["logs"].messages[0].embeds
+    role_texts = [item.content for item in _walk_components(refs["logs"].messages[0].view.children) if isinstance(item, discord.ui.TextDisplay)]
+    # Header + 2 field blocks (name change, color change) + footer = 4 TextDisplay items
+    assert len(role_texts) == 4
+    assert any("Member" in t and "Citizen" in t for t in role_texts)
+    assert any("111111" in t and "222222" in t for t in role_texts)
 
     # Permission-only change (identical name/color/hoist/mentionable) emits nothing.
     role_perm_only = SimpleNamespace(
@@ -614,9 +621,10 @@ async def test_edge_44_uncached_deleted_attachment_only_message_uses_empty_place
     )
 
     assert len(refs["logs"].messages) == 1
-    fields = refs["logs"].messages[0].embeds[0].fields
-    assert fields[0].value == Messages.LOG_EMPTY_CONTENT
-    assert fields[1].value == "https://cdn/img.png"
+    assert not refs["logs"].messages[0].embeds
+    del_texts = [item.content for item in _walk_components(refs["logs"].messages[0].view.children) if isinstance(item, discord.ui.TextDisplay)]
+    assert del_texts[1].endswith(f"\n{Messages.LOG_EMPTY_CONTENT}")
+    assert del_texts[2].endswith("\nhttps://cdn/img.png")
 
 
 async def test_edge_45_archive_outage_recovery_preserves_order_and_prune_keeps_sync_state(e2e_env, monkeypatch):
@@ -638,14 +646,14 @@ async def test_edge_45_archive_outage_recovery_preserves_order_and_prune_keeps_s
 
         monkeypatch.setattr(db.archive, "insert_messages_batch", boom)
         await cog.flush_pending_messages()
-        assert len(cog._pending_messages) == 4
+        assert len(bot.archive.pending_messages) == 4
 
         # 5th live message arrives during outage.
         await cog.on_message(FakeMessage(94505, refs["general"], alice, content="live 5"))
         monkeypatch.undo()
         await cog.flush_pending_messages()
 
-        assert [r[0] for r in cog._pending_messages] == []
+        assert [r[0] for r in bot.archive.pending_messages] == []
         for mid in range(94501, 94506):
             assert await db.archive.get_message(mid) is not None
 

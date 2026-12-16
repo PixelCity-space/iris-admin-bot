@@ -55,6 +55,10 @@ class ElitesCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _build_weekly_view(self, guild: discord.Guild, user_id: int) -> ModernElitesView:
+        tracker = getattr(self.bot, "activity_tracker", None)
+        buf = getattr(tracker, "buffer", None) if tracker is not None else None
+        if buf is not None and buf.has_pending:
+            await buf.flush()
         now = utc_now()
         elite_data, user_stats, own_wins, runner_ups, role_ids = await self.service.get_weekly_standings_data(
             guild, user_id, now=now

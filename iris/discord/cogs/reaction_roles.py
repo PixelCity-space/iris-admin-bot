@@ -64,6 +64,17 @@ class ReactionRolesCog(commands.Cog):
                 await interaction.response.send_message(Messages.RR_ERROR_ROLE_NOT_FOUND, ephemeral=True)
                 return
 
+            msg_id = getattr(getattr(interaction, "message", None), "id", None)
+            if (msg_id is not None and msg_id in self.service.disabled_message_ids) or (
+                role_id in self.service.disabled_button_roles
+            ):
+                await send_interaction_error(
+                    interaction,
+                    Messages.RR_ERROR_GENERIC,
+                    context=f"reaction-role button '{custom_id}' (panel disabled)",
+                )
+                return
+
             if role in member.roles:
                 await member.remove_roles(role)
                 await interaction.response.send_message(Messages.RR_ROLE_REMOVED.format(role=role.name), ephemeral=True)

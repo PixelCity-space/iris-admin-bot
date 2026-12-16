@@ -31,18 +31,28 @@ class VoiceTracker:
     def _get_active_voice_channel(
         linked_accounts: list[discord.Member],
         fallback: discord.abc.GuildChannel | None = None,
+        channel_humans_cache: dict[int, set[int]] | None = None,
     ) -> discord.abc.GuildChannel | None:
-        return next(
-            (
-                acc.voice.channel
-                for acc in linked_accounts
-                if acc.voice
-                and acc.voice.channel
-                and acc.voice.channel.id != Config.AFK_CHANNEL_ID
-                and acc.voice.channel != getattr(acc.guild, "afk_channel", None)
-            ),
-            fallback,
-        )
+        best_channel: discord.abc.GuildChannel | None = None
+        best_score = -1.0
+        for acc in linked_accounts:
+            if (
+                not acc.voice
+                or not acc.voice.channel
+                or acc.voice.channel.id == Config.AFK_CHANNEL_ID
+                or acc.voice.channel == getattr(acc.guild, "afk_channel", None)
+                or acc.voice.self_deaf
+                or acc.voice.deaf
+            ):
+                continue
+            base, s_bonus, v_bonus, _, _, _ = VoiceRules.get_voice_components(
+                acc, channel_humans_cache=channel_humans_cache
+            )
+            score = float(base + s_bonus + v_bonus)
+            if score > best_score:
+                best_score = score
+                best_channel = acc.voice.channel
+        return best_channel if best_channel is not None else fallback
 
     async def _start_tracking(
         self,
@@ -63,6 +73,7 @@ class VoiceTracker:
             is_streaming=is_streaming,
             stream_name=stream_name,
             is_qualified=is_qual,
+            channel_id=channel_id,
         )
         await self.db.voice.start_voice_session(
             main_id,
@@ -86,32 +97,51 @@ class VoiceTracker:
         channel_id: int,
         start,
         now,
+        extra_channel_ids: tuple[int, ...] = (),
+        exclude_member_id: int | None = None,
     ) -> list[tuple[int, float]]:
-        if not channel_id:
-            return []
-        channel = guild.get_channel(channel_id)
-        if not channel:
-            log.debug(f"Skipped overlap collection for main={main_id} in {guild.name}: channel {channel_id} not in cache.")
+        target_channel_ids: list[int] = []
+        seen_cids: set[int] = set()
+        for cid in (channel_id, *extra_channel_ids):
+            if cid and cid not in seen_cids:
+                seen_cids.add(cid)
+                target_channel_ids.append(cid)
+        for acc in get_linked_accounts(guild, main_id):
+            if exclude_member_id is not None and acc.id == exclude_member_id:
+                continue
+            if VoiceRules._is_active_member_voice(acc) and acc.voice and acc.voice.channel:
+                cid = acc.voice.channel.id
+                if cid not in seen_cids:
+                    seen_cids.add(cid)
+                    target_channel_ids.append(cid)
+
+        if not target_channel_ids:
             return []
 
         overlaps: list[tuple[int, float]] = []
         seen_partners: set[int] = set()
-        for peer in getattr(channel, "members", ()):
-            if peer.bot:
-                continue
-            peer_main_id = Config.get_main_id(peer.id)
-            if peer_main_id == main_id or peer_main_id in seen_partners:
-                continue
-            seen_partners.add(peer_main_id)
-
-            peer_sess = self.active_sessions.get((guild.id, peer_main_id))
-            if not peer_sess:
+        for cid in target_channel_ids:
+            channel = guild.get_channel(cid)
+            if not channel:
+                log.debug(f"Skipped overlap collection for main={main_id} in {guild.name}: channel {cid} not in cache.")
                 continue
 
-            overlap_start = max(start, ensure_utc(peer_sess.started_at))
-            overlap_mins = (now - overlap_start).total_seconds() / 60
-            if overlap_mins > 0:
-                overlaps.append((peer_main_id, overlap_mins))
+            for peer in getattr(channel, "members", ()):
+                if peer.bot:
+                    continue
+                peer_main_id = Config.get_main_id(peer.id)
+                if peer_main_id == main_id or peer_main_id in seen_partners:
+                    continue
+                seen_partners.add(peer_main_id)
+
+                peer_sess = self.active_sessions.get((guild.id, peer_main_id))
+                if not peer_sess:
+                    continue
+
+                overlap_start = max(start, ensure_utc(peer_sess.started_at))
+                overlap_mins = (now - overlap_start).total_seconds() / 60
+                if overlap_mins > 0:
+                    overlaps.append((peer_main_id, overlap_mins))
         return overlaps
 
     async def finalize_session(
@@ -125,16 +155,22 @@ class VoiceTracker:
         stream_name: str | None,
         is_qual: bool,
         member_for_award: discord.Member | None = None,
+        extra_channel_ids: tuple[int, ...] = (),
+        exclude_overlap_member_id: int | None = None,
     ) -> None:
         basic_role = (
             guild.get_role(Config.BASIC_MEMBER_ROLE_ID)
             if (is_qual and member_for_award is not None and Config.BASIC_MEMBER_THRESHOLD_MINS > 0)
             else None
         )
+        excluded_set = set(Config.BASIC_MEMBER_EXCLUDED_ROLES)
         needs_award_check = (
             basic_role is not None
             and member_for_award is not None
-            and basic_role not in member_for_award.roles
+            and any(
+                basic_role not in acc.roles and not any(r.id in excluded_set for r in acc.roles)
+                for acc in get_linked_accounts(guild, main_id, member_for_award)
+            )
         )
         tx_stats: dict | None = {} if needs_award_check else None
 
@@ -147,7 +183,15 @@ class VoiceTracker:
             is_streaming,
             stream_name,
             is_qual,
-            overlap_fn=lambda start: self._collect_overlaps(main_id, guild, channel_id, start, now),
+            overlap_fn=lambda start: self._collect_overlaps(
+                main_id,
+                guild,
+                channel_id,
+                start,
+                now,
+                extra_channel_ids=extra_channel_ids,
+                exclude_member_id=exclude_overlap_member_id,
+            ),
             out_stats=tx_stats,
         )
         if mins is None:
@@ -204,7 +248,15 @@ class VoiceTracker:
                 tier, is_streaming, stream_name = VoiceRules.get_best_tier(
                     linked_accounts, channel_humans_cache=channel_humans_cache
                 )
-                is_qual = VoiceRules.is_qualified(m, channel_humans_cache=channel_humans_cache)
+                is_qual = VoiceRules.is_any_qualified(linked_accounts, channel_humans_cache=channel_humans_cache)
+
+                voice_channel = m.voice.channel if m.voice else None
+                active_channel = self._get_active_voice_channel(
+                    linked_accounts, voice_channel, channel_humans_cache=channel_humans_cache
+                )
+                if active_channel is None:
+                    log.debug(f"Skipped startup voice recovery for {session_key}: no active non-AFK channel.")
+                    continue
 
                 if session_key in db_sessions:
                     sess = db_sessions[session_key]
@@ -213,26 +265,62 @@ class VoiceTracker:
                         raise ValueError(
                             f"Corrupt active_voice_sessions row for {session_key}: joined_at must not be None"
                         )
-                    self.active_sessions[session_key] = VoiceSession(
-                        started_at=started_at,
-                        multiplier=tier,
-                        is_streaming=is_streaming,
-                        stream_name=stream_name,
-                        is_qualified=is_qual,
-                    )
-                    recovered_count += 1
+                    old_mult = float(sess["multiplier"])
+                    old_stream = bool(sess["is_streaming"])
+                    old_qual = bool(sess["is_qualified"])
+                    old_chan_id = int(sess.get("channel_id") or active_channel.id)
+                    if (
+                        old_mult == float(tier)
+                        and old_stream == is_streaming
+                        and old_qual == is_qual
+                        and old_chan_id == active_channel.id
+                    ):
+                        self.active_sessions[session_key] = VoiceSession(
+                            started_at=started_at,
+                            multiplier=tier,
+                            is_streaming=is_streaming,
+                            stream_name=stream_name,
+                            is_qualified=is_qual,
+                            channel_id=old_chan_id,
+                        )
+                        recovered_count += 1
+                    else:
+                        # Split downtime at the pre-downtime tier before starting the post-boot tier at `now`.
+                        pending_coros.append(
+                            _run_guarded(
+                                self.finalize_session(
+                                    main_id,
+                                    guild,
+                                    old_chan_id,
+                                    now,
+                                    old_mult,
+                                    old_stream,
+                                    sess.get("stream_name"),
+                                    old_qual,
+                                )
+                            )
+                        )
+                        if VoiceRules.is_active_voice(linked_accounts):
+                            self.active_sessions[session_key] = VoiceSession(
+                                started_at=now,
+                                multiplier=tier,
+                                is_streaming=is_streaming,
+                                stream_name=stream_name,
+                                is_qualified=is_qual,
+                                channel_id=active_channel.id,
+                            )
+                            sessions_to_start.append(
+                                (main_id, guild.id, active_channel.id, now, tier, is_streaming, stream_name, is_qual)
+                            )
+                        finalized_count += 1
                 elif VoiceRules.is_active_voice(linked_accounts):
-                    voice_channel = m.voice.channel if m.voice else None
-                    active_channel = self._get_active_voice_channel(linked_accounts, voice_channel)
-                    if active_channel is None:
-                        log.debug(f"Skipped startup voice recovery for {session_key}: no active non-AFK channel.")
-                        continue
                     self.active_sessions[session_key] = VoiceSession(
                         started_at=now,
                         multiplier=tier,
                         is_streaming=is_streaming,
                         stream_name=stream_name,
                         is_qualified=is_qual,
+                        channel_id=active_channel.id,
                     )
                     sessions_to_start.append(
                         (main_id, guild.id, active_channel.id, now, tier, is_streaming, stream_name, is_qual)
@@ -301,10 +389,10 @@ class VoiceTracker:
                 )
             )
 
-        if sessions_to_start:
-            pending_coros.append(self.db.voice.start_voice_sessions_batch(sessions_to_start))
         if pending_coros:
             await asyncio.gather(*pending_coros)
+        if sessions_to_start:
+            await self.db.voice.start_voice_sessions_batch(sessions_to_start)
         if recovered_count or sessions_to_start or finalized_count:
             log.info(
                 f"Voice startup reconcile for {guild.name}: "
@@ -355,7 +443,7 @@ class VoiceTracker:
             m_new_tier, m_new_stream, m_new_sname = VoiceRules.get_best_tier(
                 linked, channel_humans_cache=channel_humans_cache
             )
-            m_new_qual = VoiceRules.is_qualified(other, channel_humans_cache=channel_humans_cache)
+            m_new_qual = VoiceRules.is_any_qualified(linked, channel_humans_cache=channel_humans_cache)
             if (
                 m_new_tier == prev_sess.multiplier
                 and m_new_stream == prev_sess.is_streaming
@@ -391,6 +479,7 @@ class VoiceTracker:
                     is_streaming=bool(m_new_stream),
                     stream_name=m_new_sname,
                     is_qualified=m_new_qual,
+                    channel_id=channel.id,
                 )
                 log.debug(
                     f"Peer voice state synced: main={m_main_id}, guild={guild.id}, channel={channel.id}, "
@@ -418,45 +507,60 @@ class VoiceTracker:
         )
 
         prev_sess = self.active_sessions.get(session_key)
-        new_qual = VoiceRules.is_qualified(member, channel_humans_cache=channel_humans_cache)
+        new_qual = VoiceRules.is_any_qualified(linked_accounts, channel_humans_cache=channel_humans_cache)
         channel_changed = before.channel != after.channel
 
         if prev_sess is not None:
+            active_channel = (
+                self._get_active_voice_channel(
+                    linked_accounts, after.channel, channel_humans_cache=channel_humans_cache
+                )
+                if active_now
+                else None
+            )
+            next_channel_id = active_channel.id if active_channel else 0
+            session_channel_id = prev_sess.channel_id or (before.channel.id if before.channel else 0)
+            extra_cids = (before.channel.id,) if (before.channel and before.channel.id != session_channel_id) else ()
             state_changed = (
                 new_tier != prev_sess.multiplier
                 or is_streaming != prev_sess.is_streaming
                 or stream_name != prev_sess.stream_name
                 or new_qual != prev_sess.is_qualified
+                or (active_now and next_channel_id != session_channel_id)
             )
             if not active_now or state_changed or channel_changed:
                 await self.finalize_session(
                     main_id,
                     guild,
-                    before.channel.id if before.channel else 0,
+                    session_channel_id,
                     now,
                     prev_sess.multiplier,
                     prev_sess.is_streaming,
                     prev_sess.stream_name,
                     prev_sess.is_qualified,
                     member_for_award=member,
+                    extra_channel_ids=extra_cids,
+                    exclude_overlap_member_id=member.id,
                 )
                 if not active_now:
                     self.active_sessions.pop(session_key, None)
                 else:
-                    active_channel = self._get_active_voice_channel(linked_accounts, after.channel)
                     await self._start_tracking(
                         session_key,
                         main_id,
                         guild.id,
-                        active_channel.id if active_channel else 0,
+                        next_channel_id,
                         now,
                         new_tier,
                         is_streaming,
                         stream_name,
                         new_qual,
                     )
+            await self.inactivity.update_stage_roles(member, main_id)
         elif active_now:
-            active_channel = self._get_active_voice_channel(linked_accounts, after.channel)
+            active_channel = self._get_active_voice_channel(
+                linked_accounts, after.channel, channel_humans_cache=channel_humans_cache
+            )
             await self._start_tracking(
                 session_key,
                 main_id,
@@ -476,7 +580,19 @@ class VoiceTracker:
                 f"(channel={after.channel.id}, deaf={after.self_deaf or after.deaf})."
             )
 
+        deaf_changed = bool(getattr(before, "self_deaf", False) or getattr(before, "deaf", False)) != bool(
+            getattr(after, "self_deaf", False) or getattr(after, "deaf", False)
+        )
         if not channel_changed:
+            if deaf_changed and after.channel:
+                await self._sync_channel_members(
+                    guild,
+                    after.channel,
+                    member.id,
+                    channel_humans_cache=channel_humans_cache,
+                    is_join=None,
+                    actor_main_id=main_id,
+                )
             return
 
         if before.channel:

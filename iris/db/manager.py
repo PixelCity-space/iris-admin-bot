@@ -37,7 +37,7 @@ class DBManager:
         self.activity = ActivityRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
         self.voice = VoiceRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
         self.games = GamesRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
-        self.elites = ElitesRepository(self._get_pool)
+        self.elites = ElitesRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
         self.analytics = AnalyticsRepository(self._get_pool)
         self.archive = ArchiveRepository(self._get_pool, on_domain_mutated=self.bump_epoch)
         self.history = HistoryRepository(self._get_pool)

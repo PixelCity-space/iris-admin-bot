@@ -5,7 +5,7 @@ from collections import OrderedDict
 
 import discord
 
-from iris.config import Messages, log
+from iris.config import Config, Messages, log
 from iris.rendering.charts import draw_peak_heatmap, draw_voice_usage_bars, render_chart_async
 
 _ANALYSIS_CACHE_TTL_SECONDS = 120.0
@@ -23,16 +23,18 @@ class AnalyticsService:
 
     def __init__(self, db):
         self.db = db
-        self._analysis_cache: OrderedDict[tuple[int, str, int | None, int], tuple[float, bytes, str]] = OrderedDict()
+        self._analysis_cache: OrderedDict[tuple[int, str, int | None, int, str], tuple[float, bytes, str]] = OrderedDict()
 
     def _epoch_for_chart(self, guild_id: int, chart_type: str) -> int:
         if chart_type in ("voice", "dedication"):
             return self.db.get_epoch("voice", guild_id)
+        if chart_type == "text_channels":
+            return self.db.get_epoch("activity", guild_id)
         return self.db.get_epoch("archive", guild_id)
 
     def _get_cached_analysis(self, guild_id: int, chart_type: str, days: int | None) -> tuple[bytes, str] | None:
         epoch = self._epoch_for_chart(guild_id, chart_type)
-        key = (guild_id, chart_type, days, epoch)
+        key = (guild_id, chart_type, days, epoch, Config.LANGUAGE)
         entry = self._analysis_cache.get(key)
         if entry is None:
             return None
@@ -47,7 +49,7 @@ class AnalyticsService:
         self, guild_id: int, chart_type: str, days: int | None, png_bytes: bytes, fname: str
     ) -> None:
         epoch = self._epoch_for_chart(guild_id, chart_type)
-        key = (guild_id, chart_type, days, epoch)
+        key = (guild_id, chart_type, days, epoch, Config.LANGUAGE)
         self._analysis_cache[key] = (time.monotonic(), png_bytes, fname)
         self._analysis_cache.move_to_end(key)
         while len(self._analysis_cache) > _ANALYSIS_CACHE_MAX:

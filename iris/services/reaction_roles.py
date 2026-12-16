@@ -19,6 +19,8 @@ class ReactionRolesService:
         self.bot = bot
         self.db = bot.db
         self.reaction_message_cache: dict[tuple[int, int], list[dict]] = {}
+        self.disabled_message_ids: set[int] = set()
+        self.disabled_button_roles: set[int] = set()
 
     @staticmethod
     def resolve_mappings(guild: discord.Guild | None, raw_mappings: list[dict]) -> list[dict]:
@@ -152,11 +154,25 @@ class ReactionRolesService:
         seen_identifiers: set[str],
     ) -> None:
         try:
+            identifier = config_data.get("identifier")
             if config_data.get("enabled", True) is False:
-                log.debug(f"Skipping disabled reaction role panel config[{idx}] ({config_data.get('identifier')!r}).")
+                if isinstance(identifier, str) and identifier.strip():
+                    saved = await self.db.reaction_roles.get_reaction_role_message(guild.id, identifier)
+                    if saved:
+                        saved_cid, saved_mid = saved
+                        self.disabled_message_ids.add(saved_mid)
+                        old_ch = self.bot.get_channel(saved_cid)
+                        if old_ch is not None:
+                            try:
+                                old_msg = await old_ch.fetch_message(saved_mid)
+                                await old_msg.delete()
+                            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                                pass
+                        self.reaction_message_cache.pop((guild.id, saved_mid), None)
+                        await self.db.reaction_roles.delete_reaction_role_message(guild.id, identifier)
+                log.debug(f"Skipping disabled reaction role panel config[{idx}] ({identifier!r}).")
                 return
 
-            identifier = config_data.get("identifier")
             if not isinstance(identifier, str) or not identifier.strip():
                 raise ValueError(f"Reaction role config[{idx}] is missing a valid 'identifier'")
             if identifier in seen_identifiers:
@@ -198,8 +214,9 @@ class ReactionRolesService:
 
             if config_data["mode"] == "reactions":
                 await self.sync_reactions(message, mappings)
-
-            self.reaction_message_cache[(guild.id, message.id)] = mappings
+                self.reaction_message_cache[(guild.id, message.id)] = mappings
+            else:
+                self.reaction_message_cache.pop((guild.id, message.id), None)
         except Exception as e:
             log.error(f"Error processing reaction role {idx}: {e}", exc_info=True)
 
@@ -217,6 +234,16 @@ class ReactionRolesService:
             return
 
         bot_name = guild.me.display_name if guild.me else (self.bot.user.name if self.bot.user else "Iris")
+        enabled_button_roles: set[int] = set()
+        disabled_button_roles: set[int] = set()
+        for panel in Config.REACTION_ROLES:
+            if not isinstance(panel, dict) or panel.get("mode") != "buttons":
+                continue
+            target_set = disabled_button_roles if panel.get("enabled", True) is False else enabled_button_roles
+            for m in panel.get("mappings") or ():
+                if isinstance(m, dict) and m.get("role_id"):
+                    target_set.add(int(m["role_id"]))
+        self.disabled_button_roles = disabled_button_roles - enabled_button_roles
         seen_identifiers: set[str] = set()
         await asyncio.gather(
             *(self._init_panel(idx, cfg, guild, bot_name, seen_identifiers) for idx, cfg in enumerate(Config.REACTION_ROLES))

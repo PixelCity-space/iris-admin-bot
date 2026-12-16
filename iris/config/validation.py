@@ -1,6 +1,7 @@
 """Startup configuration validation for environment variables and domain JSON configs."""
 
 import re
+from typing import TypeGuard
 
 from iris.utils.formatting import is_hex_color, parse_color
 
@@ -15,20 +16,20 @@ _CARD_COLOR_KEYS = (
 )
 
 
-def _is_int(value: object) -> bool:
+def _is_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _is_number(value: object) -> bool:
+def _is_number(value: object) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _is_positive_int(value: object) -> bool:
-    return _is_int(value) and value > 0  # type: ignore[operator]
+def _is_positive_int(value: object) -> TypeGuard[int]:
+    return _is_int(value) and value > 0
 
 
-def _is_non_negative_int(value: object) -> bool:
-    return _is_int(value) and value >= 0  # type: ignore[operator]
+def _is_non_negative_int(value: object) -> TypeGuard[int]:
+    return _is_int(value) and value >= 0
 
 
 def _is_valid_role_sync_entry(role_sync: dict, key: str) -> bool:
@@ -73,6 +74,20 @@ def _validate_reaction_roles(reaction_roles: list) -> str | None:
         if not isinstance(mappings, list):
             return f"Reaction role panel {ident!r} 'mappings' must be a list"
 
+        if mode == "buttons":
+            raw_row_size = panel.get("row_size", 5)
+            if not _is_int(raw_row_size) or not (1 <= raw_row_size <= 5):
+                return f"Reaction role panel {ident!r} has invalid 'row_size' {raw_row_size!r} (expected 1..5)"
+            max_buttons = min(25, raw_row_size * 5)
+            if len(mappings) > max_buttons:
+                return (
+                    f"Reaction role panel {ident!r} defines {len(mappings)} button mappings, "
+                    f"exceeding Discord's limit of 5 action rows ({max_buttons} buttons at row_size={raw_row_size})"
+                )
+
+        seen_button_role_ids: set[int] = set()
+        seen_button_role_names: set[str] = set()
+
         for m_idx, mapping in enumerate(mappings):
             if not isinstance(mapping, dict):
                 return f"Reaction role panel {ident!r} mapping[{m_idx}] must be an object"
@@ -89,6 +104,25 @@ def _validate_reaction_roles(reaction_roles: list) -> str | None:
                 style = str(mapping.get("style", "secondary")).lower()
                 if style not in _VALID_BUTTON_STYLES:
                     return f"Reaction role panel {ident!r} mapping[{m_idx}] has invalid button style {style!r}"
+                label = mapping.get("label")
+                emoji = mapping.get("emoji")
+                has_label = isinstance(label, str) and bool(label.strip())
+                has_concrete_emoji = isinstance(emoji, str) and bool(emoji.strip())
+                if not has_label and not has_concrete_emoji:
+                    return (
+                        f"Reaction role panel {ident!r} mapping[{m_idx}] in 'buttons' mode "
+                        f"must define 'label' or 'emoji'"
+                    )
+                if _is_positive_int(rid):
+                    rid_int = rid
+                    if rid_int in seen_button_role_ids:
+                        return f"Reaction role panel {ident!r} has duplicate role_id {rid_int} in 'buttons' mode"
+                    seen_button_role_ids.add(rid_int)
+                elif isinstance(rname, str) and rname.strip():
+                    norm_rname = rname.strip().lower()
+                    if norm_rname in seen_button_role_names:
+                        return f"Reaction role panel {ident!r} has duplicate role_name {rname!r} in 'buttons' mode"
+                    seen_button_role_names.add(norm_rname)
             else:
                 emoji = mapping.get("emoji")
                 emoji_name = mapping.get("emoji_name")
@@ -169,6 +203,8 @@ def validate_config(cfg) -> str | None:
         return "ui.presence_rotation_minutes must be positive in config/bot.json"
     if cfg.LEADERBOARD_LIMIT <= 0 or cfg.REPORT_LOG_LIMIT <= 0:
         return "ui.leaderboard_limit and ui.report_log_limit must be positive in config/bot.json"
+    if cfg.LEADERBOARD_LIMIT > 15:
+        return "ui.leaderboard_limit must be <= 15 to fit within Discord's 40-component V2 limit"
 
     for game_sub, game_role in cfg.DEFAULT_GAMES.items():
         if not isinstance(game_sub, str) or not game_sub.strip() or not isinstance(game_role, str) or not game_role.strip():
@@ -189,9 +225,8 @@ def validate_config(cfg) -> str | None:
                 return f"{notif_key}.color is invalid in config/notifications.json: {e}"
         for color_key in _CARD_COLOR_KEYS:
             val = notif_cfg.get(color_key)
-            if val not in (None, ""):
-                if not isinstance(val, str) or not is_hex_color(val.strip()):
-                    return f"{notif_key}.{color_key} must be a 6- or 8-digit hex color in config/notifications.json (got {val!r})"
+            if val not in (None, "") and (not isinstance(val, str) or not is_hex_color(val.strip())):
+                return f"{notif_key}.{color_key} must be a 6- or 8-digit hex color in config/notifications.json (got {val!r})"
 
     for cat in cfg.PRESENCE_ROTATION:
         if cat not in _VALID_PRESENCE_CATEGORIES:

@@ -2,7 +2,7 @@
 
 import json
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from iris.config.logging import log
 from iris.config.settings import Config
@@ -175,4 +175,10 @@ class Messages(metaclass=_MessagesMeta):
         return titles[key]
 
 
+def _sync_runtime_on_reload(config_cls: Any) -> None:
+    Icons.setup(config_cls)
+    Messages.load_language(config_cls.LANGUAGE)
+
+
 Messages.load_language(Config.LANGUAGE)
+Config.register_reload_hook(_sync_runtime_on_reload)

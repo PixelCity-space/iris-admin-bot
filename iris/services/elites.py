@@ -228,6 +228,7 @@ class ElitesService:
                     log.info(f"Granted GOAT / Hall of Fame role to {member.display_name} ({total_wins} wins)")
 
         await self.db.elites.log_elite_wins_batch(win_records)
+        await self.db.elites.record_elites_run_date(guild.id, today)
 
         log.info(f"Weekly Elite silent update complete for {guild.name}: {len(winners)} category winners recorded.")
 
@@ -252,6 +253,8 @@ class ElitesService:
 
         for cat_id, cfg_key in ELITE_CATEGORY_CONFIG_MAP.items():
             cfg = Config.ELITE_ROLES.get(cfg_key, {})
+            if isinstance(cfg, dict) and cfg.get("enabled", True) is False:
+                continue
             if isinstance(cfg, dict):
                 rid = int(cfg.get("role_id") or 0)
                 role = guild.get_role(rid) if rid else None

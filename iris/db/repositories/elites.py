@@ -64,6 +64,8 @@ class ElitesRepository(BaseRepository):
                 "INSERT INTO elite_history (user_id, guild_id, category, win_date) VALUES ($1, $2, $3, $4)",
                 records,
             )
+        for gid in {rec[1] for rec in records}:
+            self._notify_domain_mutated("elites", gid)
 
     async def get_elite_wins_for_users(self, user_ids: list[int], guild_id: int) -> dict[int, int]:
         """Fetch total elite win counts for multiple users in one query."""
@@ -87,9 +89,30 @@ class ElitesRepository(BaseRepository):
             """, guild_id)
             return {r["category"]: r["user_id"] for r in rows}
 
+    async def record_elites_run_date(self, guild_id: int, run_date) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO elite_runs (guild_id, last_run_date)
+                VALUES ($1, $2)
+                ON CONFLICT(guild_id) DO UPDATE SET last_run_date = GREATEST(elite_runs.last_run_date, EXCLUDED.last_run_date)
+                """,
+                guild_id,
+                run_date,
+            )
+
     async def get_last_elites_run_date(self, guild_id: int):
         async with self.pool.acquire() as conn:
-            return await conn.fetchval("SELECT MAX(win_date) FROM elite_history WHERE guild_id = $1", guild_id)
+            return await conn.fetchval(
+                """
+                SELECT MAX(d) AS win_date FROM (
+                    SELECT last_run_date AS d FROM elite_runs WHERE guild_id = $1
+                    UNION ALL
+                    SELECT MAX(win_date) AS d FROM elite_history WHERE guild_id = $1
+                ) t
+                """,
+                guild_id,
+            )
 
     async def get_elite_wins(self, user_id: int, guild_id: int) -> dict[str, int]:
         async with self.pool.acquire() as conn:

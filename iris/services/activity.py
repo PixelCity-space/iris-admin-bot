@@ -77,11 +77,11 @@ class ActivityTracker:
         now: datetime.datetime,
         normalized_content: str | None = None,
     ) -> bool:
-        if has_media:
-            return False
         raw_norm = normalized_content if normalized_content is not None else " ".join((content or "").split())
         normalized = raw_norm.lower()
         if not normalized:
+            return False
+        if has_media and not normalized:
             return False
 
         msg_digest = hashlib.blake2b(normalized.encode("utf-8"), digest_size=16).digest()
@@ -167,6 +167,9 @@ class ActivityTracker:
         """Score a guild message, persist activity stats, and update inactivity stage roles."""
         if message.author.bot or not message.guild:
             return
+        msg_type = getattr(message, "type", discord.MessageType.default)
+        if msg_type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
         if is_channel_excluded(message.channel):
             log.debug(f"Ignored message {message.id} in excluded channel {message.channel.id} (guild={message.guild.id}).")
             return
@@ -174,15 +177,18 @@ class ActivityTracker:
         self.cache_message_author(message.id, message.author.id, bool(message.author.bot))
         has_media = ActivityProcessor.is_media(message)
         main_id = Config.get_main_id(message.author.id)
-        normalized = " ".join((message.content or "").split())
+        effective_content = ActivityProcessor.extract_message_content(message)
+        normalized = " ".join(effective_content.split())
+        if not normalized and not has_media:
+            return
         now = utc_now()
         if self.is_duplicate_message(
-            message.guild.id, main_id, message.content, has_media, now, normalized_content=normalized
+            message.guild.id, main_id, effective_content, has_media, now, normalized_content=normalized
         ):
             log.debug(f"Ignored duplicate message msg={message.id} from main={main_id} in guild={message.guild.id}.")
             return
 
-        points = ActivityProcessor.calculate_message_points(message.content, normalized_content=normalized)
+        points = ActivityProcessor.calculate_message_points(effective_content, normalized_content=normalized)
         joined_at = getattr(message.author, "joined_at", None)
 
         if self.buffer.enabled:

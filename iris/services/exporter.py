@@ -347,9 +347,10 @@ def build_logs_section(
 class ServerExporter:
     """Collects guild diagnostics and builds structured JSON exports."""
 
-    def __init__(self, db, voice_tracker=None):
+    def __init__(self, db, voice_tracker=None, activity_buffer=None):
         self.db = db
         self.voice_tracker = voice_tracker
+        self.activity_buffer = activity_buffer
 
     async def _prepare_export_inputs(
         self,
@@ -381,6 +382,9 @@ class ServerExporter:
 
         if include == {"server"}:
             return _GuildExportSnapshot(guild), payload, include, {}, {}, now
+
+        if "members" in include and self.activity_buffer is not None and self.activity_buffer.has_pending:
+            await self.activity_buffer.flush()
 
         # Fetch all needed database datasets concurrently across requested sections.
         tasks: dict[str, Any] = {}
