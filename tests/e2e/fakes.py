@@ -13,6 +13,7 @@ from iris.services.activity import ActivityTracker
 from iris.services.archive import ArchiveService
 from iris.services.game_tracker import GameTracker
 from iris.services.inactivity import InactivityService
+from iris.services.metadata_sync import MetadataSyncService
 from iris.services.stats import StatsEngine
 from iris.services.voice_tracker import VoiceTracker
 
@@ -575,6 +576,7 @@ class FakeBot:
         self.inactivity = InactivityService(self)
         self.voice_tracker = VoiceTracker(self)
         self.engine = StatsEngine(self.db, self)
+        self.metadata_sync = MetadataSyncService(self)
 
     def is_ready(self) -> bool:
         return True

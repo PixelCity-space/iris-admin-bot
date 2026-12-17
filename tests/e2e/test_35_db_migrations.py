@@ -14,10 +14,10 @@ async def test_fresh_db_applies_initial_migration_once_and_is_idempotent():
     assert db.pool is not None
     async with db.pool.acquire() as conn:
         applied = await conn.fetch("SELECT version, name, applied_at FROM schema_migrations ORDER BY version")
-        assert len(applied) == 1
-        assert applied[0]["version"] == 1
+        assert [row["version"] for row in applied] == [1, 2]
         assert applied[0]["name"] == "001_initial_schema.sql"
-        assert isinstance(applied[0]["applied_at"], datetime.datetime)
+        assert applied[1]["name"] == "002_discord_metadata.sql"
+        assert all(isinstance(row["applied_at"], datetime.datetime) for row in applied)
 
         # Second startup run skips already-applied migrations.
         second_run = await ensure_schema(conn)
@@ -27,7 +27,10 @@ async def test_fresh_db_applies_initial_migration_once_and_is_idempotent():
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
         )
         table_names = {row["name"] for row in tables}
-        assert {"user_activity", "daily_stats", "elite_runs", "messages", "schema_migrations"} <= table_names
+        assert {
+            "user_activity", "daily_stats", "elite_runs", "messages", "schema_migrations",
+            "guild_metadata", "guild_members", "guild_channels", "guild_roles",
+        } <= table_names
     await db.close()
 
 
@@ -107,7 +110,7 @@ async def test_live_2026_12_13_schema_upgrades_preserving_data_and_swapping_inde
     conn = InMemoryConnection(raw)
 
     applied_first = await ensure_schema(conn)
-    assert applied_first == [1]
+    assert applied_first == [1, 2]
 
     # Pre-existing live row survived intact, new table exists, indexes were upgraded.
     user_row = await conn.fetchrow(
@@ -120,7 +123,7 @@ async def test_live_2026_12_13_schema_upgrades_preserving_data_and_swapping_inde
     assert user_row["points_total"] == pytest.approx(123.5)
 
     tables = {r["name"] for r in await conn.fetch("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert "elite_runs" in tables
+    assert {"elite_runs", "guild_metadata", "guild_members", "guild_channels", "guild_roles"} <= tables
 
     indexes = {r["name"] for r in await conn.fetch("SELECT name FROM sqlite_master WHERE type='index'")}
     assert "idx_daily_stats_guild_date_cov2" in indexes

@@ -14,6 +14,7 @@ from iris.services.activity import ActivityTracker
 from iris.services.archive import ArchiveService
 from iris.services.game_tracker import GameTracker
 from iris.services.inactivity import InactivityService
+from iris.services.metadata_sync import MetadataSyncService
 from iris.services.stats import StatsEngine
 from iris.services.voice_tracker import VoiceTracker
 from iris.ui.icons import Icons
@@ -39,6 +40,7 @@ class IrisBot(commands.Bot):
         self.inactivity = InactivityService(self)
         self.voice_tracker = VoiceTracker(self)
         self.engine = StatsEngine(self.db, self)
+        self.metadata_sync = MetadataSyncService(self)
         self.http_session: aiohttp.ClientSession | None = None
         self.startup_reconciled = asyncio.Event()
 

@@ -19,6 +19,7 @@ _DT_COLUMNS = {
     "last_played",
     "started_at",
     "applied_at",
+    "updated_at",
 }
 _DATE_COLUMNS = {"win_date", "date", "MAX(win_date)"}
 

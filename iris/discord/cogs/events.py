@@ -22,6 +22,7 @@ class EventsCog(commands.Cog):
         self.tracker = bot.tracker
         self.voice_tracker = bot.voice_tracker
         self.inactivity = bot.inactivity
+        self.metadata_sync = bot.metadata_sync
         self._ensured_guild_members: dict[int, set[int]] = {}
 
     async def cog_load(self) -> None:
@@ -87,6 +88,7 @@ class EventsCog(commands.Cog):
             await asyncio.gather(
                 self.tracker.sync_guild_games_on_ready(guild, human_members),
                 self.voice_tracker.reconcile_guild_on_ready(guild, human_members, db_sessions, now),
+                self.metadata_sync.reconcile_guild_on_ready(guild),
             )
         except NON_TRANSIENT_DB_ERRORS:
             raise
@@ -142,9 +144,21 @@ class EventsCog(commands.Cog):
                 exc_info=True,
             )
 
+    async def _run_metadata_sync(self, label: str, coro) -> None:
+        try:
+            await coro
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
+            log.error(f"Error syncing {label}: {e}", exc_info=True)
+
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
         if member.bot:
+            await self._run_metadata_sync(
+                f"bot metadata on_member_join for {member.id}",
+                self.metadata_sync.handle_member_join(member),
+            )
             return
         log.info(f"Member joined: {member} (ID: {member.id}, guild={member.guild.id})")
         try:
@@ -152,6 +166,7 @@ class EventsCog(commands.Cog):
             await asyncio.gather(
                 self.db.history.log_membership_event(main_id, member.guild.id, "JOIN", member.joined_at),
                 self.db.activity.update_activity(main_id, member.guild.id, joined_at=member.joined_at),
+                self.metadata_sync.handle_member_join(member),
             )
 
             session = getattr(self.bot, "http_session", None)
@@ -164,12 +179,19 @@ class EventsCog(commands.Cog):
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
         if member.bot:
+            await self._run_metadata_sync(
+                f"bot metadata on_member_remove for {member.id}",
+                self.metadata_sync.handle_member_remove(member),
+            )
             return
         log.info(f"Member left: {member} (ID: {member.id}, guild={member.guild.id})")
         try:
             await self.tracker.handle_member_remove(member)
             main_id = Config.get_main_id(member.id)
-            await self.db.history.log_membership_event(main_id, member.guild.id, "LEAVE")
+            await asyncio.gather(
+                self.db.history.log_membership_event(main_id, member.guild.id, "LEAVE"),
+                self.metadata_sync.handle_member_remove(member),
+            )
 
             session = getattr(self.bot, "http_session", None)
             await NotificationService.send_notification(member, Config.LEAVE, session=session)
@@ -177,6 +199,90 @@ class EventsCog(commands.Cog):
             raise
         except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in on_member_remove for {member.id} (guild={member.guild.id}): {e}", exc_info=True)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member):
+        await self._run_metadata_sync(
+            f"member metadata update for {after.id}",
+            self.metadata_sync.handle_member_update(before, after),
+        )
+
+    @commands.Cog.listener()
+    async def on_user_update(self, before: discord.User, after: discord.User):
+        await self._run_metadata_sync(
+            f"user metadata update for {after.id}",
+            self.metadata_sync.handle_user_update(before, after),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_channel_create(self, channel):
+        await self._run_metadata_sync(
+            f"created channel {getattr(channel, 'id', None)}",
+            self.metadata_sync.handle_channel_upsert(channel),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        await self._run_metadata_sync(
+            f"deleted channel {getattr(channel, 'id', None)}",
+            self.metadata_sync.handle_channel_delete(channel),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_channel_update(self, before, after):
+        await self._run_metadata_sync(
+            f"updated channel {getattr(after, 'id', None)}",
+            self.metadata_sync.handle_channel_update(before, after),
+        )
+
+    @commands.Cog.listener()
+    async def on_thread_create(self, thread: discord.Thread):
+        await self._run_metadata_sync(
+            f"created thread {getattr(thread, 'id', None)}",
+            self.metadata_sync.handle_channel_upsert(thread),
+        )
+
+    @commands.Cog.listener()
+    async def on_thread_delete(self, thread: discord.Thread):
+        await self._run_metadata_sync(
+            f"deleted thread {getattr(thread, 'id', None)}",
+            self.metadata_sync.handle_channel_delete(thread),
+        )
+
+    @commands.Cog.listener()
+    async def on_thread_update(self, before: discord.Thread, after: discord.Thread):
+        await self._run_metadata_sync(
+            f"updated thread {getattr(after, 'id', None)}",
+            self.metadata_sync.handle_channel_update(before, after),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_role_create(self, role: discord.Role):
+        await self._run_metadata_sync(
+            f"created role {getattr(role, 'id', None)}",
+            self.metadata_sync.handle_role_upsert(role),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_role_delete(self, role: discord.Role):
+        await self._run_metadata_sync(
+            f"deleted role {getattr(role, 'id', None)}",
+            self.metadata_sync.handle_role_delete(role),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_role_update(self, before: discord.Role, after: discord.Role):
+        await self._run_metadata_sync(
+            f"updated role {getattr(after, 'id', None)}",
+            self.metadata_sync.handle_role_update(before, after),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_update(self, before: discord.Guild, after: discord.Guild):
+        await self._run_metadata_sync(
+            f"guild update {getattr(after, 'id', None)}",
+            self.metadata_sync.handle_guild_update(before, after),
+        )
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member, before, after):
