@@ -4,6 +4,7 @@ import asyncio
 import copy
 import re
 
+import asyncpg
 import discord
 
 from iris.config import Config, log
@@ -40,9 +41,11 @@ class ReactionRolesService:
                         f"ReactionRoles: configured role_name '{mapping['role_name']}' not found in {guild.name} ({guild.id})."
                     )
             elif rid > 0 and guild.get_role(rid) is None:
-                log.warning(
-                    f"ReactionRoles: configured role_id {rid} not found in {guild.name} ({guild.id})."
+                log.error(
+                    f"ReactionRoles: configured role_id {rid} not found in {guild.name} ({guild.id}); "
+                    f"skipping broken mapping."
                 )
+                mapping["role_id"] = 0
             if not mapping.get("emoji") and mapping.get("emoji_name"):
                 emoji_obj = discord.utils.get(guild.emojis, name=mapping["emoji_name"])
                 if emoji_obj:
@@ -236,7 +239,9 @@ class ReactionRolesService:
                 self.reaction_message_cache[(guild.id, message.id)] = mappings
             else:
                 self.reaction_message_cache.pop((guild.id, message.id), None)
-        except Exception as e:
+        except (asyncpg.DataError, asyncpg.IntegrityConstraintViolationError):
+            raise
+        except (ValueError, asyncpg.PostgresError, discord.HTTPException, OSError, TimeoutError) as e:
             log.error(
                 f"Error processing reaction role [{idx}] (identifier={config_data.get('identifier')!r}, "
                 f"guild={guild.id}): {type(e).__name__}: {e}",

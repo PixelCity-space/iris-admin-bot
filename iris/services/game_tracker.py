@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import re
+from collections import OrderedDict
 
 import discord
 
@@ -8,6 +9,8 @@ from iris.config import Config, log
 from iris.discord.members import get_linked_accounts
 from iris.discord.role_sync import safe_edit_member_roles
 from iris.utils import ensure_utc, utc_now
+
+_RESOLVED_GAME_CACHE_MAX = 1024
 
 
 class GameTracker:
@@ -18,15 +21,23 @@ class GameTracker:
         self.active_players: dict[tuple[int, int, str], set[int]] = {}
         self._missing_role_warned: set[tuple[int, str]] = set()
         self._default_games_src: dict[str, str] | None = None
+        self._game_prefix_src: str | None = None
         self._lower_default_games: tuple[tuple[re.Pattern[str], str], ...] = ()
+        self._resolved_game_cache: OrderedDict[str, str] = OrderedDict()
 
     def _get_lower_default_games(self) -> tuple[tuple[re.Pattern[str], str], ...]:
-        if self._default_games_src is None or self._default_games_src != Config.DEFAULT_GAMES:
+        if (
+            self._default_games_src is None
+            or self._default_games_src != Config.DEFAULT_GAMES
+            or self._game_prefix_src != Config.GAME_ROLE_PREFIX
+        ):
             self._default_games_src = dict(Config.DEFAULT_GAMES)
+            self._game_prefix_src = Config.GAME_ROLE_PREFIX
             self._lower_default_games = tuple(
                 (re.compile(rf"(?<!\w){re.escape(k)}(?!\w)", re.IGNORECASE), v)
                 for k, v in sorted(Config.DEFAULT_GAMES.items(), key=lambda kv: len(kv[0]), reverse=True)
             )
+            self._resolved_game_cache.clear()
         return self._lower_default_games
 
     async def load_franchises(self) -> None:
@@ -36,6 +47,25 @@ class GameTracker:
             f"{len(self.active_sessions)} active game sessions."
         )
 
+    def _resolve_game_role_name(self, activity_name: str) -> str:
+        rules = self._get_lower_default_games()
+        cached = self._resolved_game_cache.get(activity_name)
+        if cached is not None:
+            self._resolved_game_cache.move_to_end(activity_name)
+            return cached
+
+        base_name = activity_name
+        for franchise_pattern, role_suffix in rules:
+            if franchise_pattern.search(base_name):
+                base_name = role_suffix
+                break
+        resolved = f"{Config.GAME_ROLE_PREFIX}{base_name}"
+        self._resolved_game_cache[activity_name] = resolved
+        self._resolved_game_cache.move_to_end(activity_name)
+        while len(self._resolved_game_cache) > _RESOLVED_GAME_CACHE_MAX:
+            self._resolved_game_cache.popitem(last=False)
+        return resolved
+
     def _extract_activities(self, member: discord.Member) -> tuple[set[str], bool]:
         """Extract normalized game role names and Spotify status in a single activity pass."""
         games: set[str] = set()
@@ -43,17 +73,10 @@ class GameTracker:
         if not member.guild:
             return games, has_spotify
 
-        rules = self._get_lower_default_games()
-        prefix = Config.GAME_ROLE_PREFIX
         for activity in member.activities:
             atype = activity.type
             if atype == discord.ActivityType.playing and activity.name:
-                base_name = activity.name
-                for franchise_pattern, role_suffix in rules:
-                    if franchise_pattern.search(base_name):
-                        base_name = role_suffix
-                        break
-                games.add(f"{prefix}{base_name}")
+                games.add(self._resolve_game_role_name(activity.name))
             elif atype == discord.ActivityType.listening and activity.name == "Spotify":
                 has_spotify = True
         return games, has_spotify
@@ -135,7 +158,7 @@ class GameTracker:
     async def sync_guild_games_on_ready(self, guild: discord.Guild, human_members: list[discord.Member]) -> None:
         """Batch-reconcile all guild members' game sessions and roles on startup/reconnect."""
         now = utc_now()
-        member_games: dict[int, tuple[discord.Member, int, set[str]]] = {}
+        member_games: dict[int, tuple[discord.Member, int, set[str], bool]] = {}
         current_game_keys: set[tuple[int, int, str]] = set()
         current_spotify_keys: set[tuple[int, int, str]] = set()
         for m in human_members:
@@ -143,7 +166,7 @@ class GameTracker:
                 continue
             main_id = Config.get_main_id(m.id)
             games, has_spotify = self._extract_activities(m)
-            member_games[m.id] = (m, main_id, games)
+            member_games[m.id] = (m, main_id, games, has_spotify)
             for game in games:
                 current_game_keys.add((main_id, guild.id, game))
             if has_spotify:
@@ -180,6 +203,7 @@ class GameTracker:
         if all_stale:
             ended = await self.db.games.end_game_sessions_batch(all_stale)
             minute_records: list[tuple[int, int, str, float]] = []
+            spotify_records: list[tuple[int, int, float]] = []
             for key in all_stale:
                 start_time = ended.get(key)
                 if key in self.active_sessions:
@@ -194,15 +218,21 @@ class GameTracker:
                 if duration <= 0.1:
                     continue
                 if key in stale_spotify_set:
-                    await self.db.activity.add_spotify_minutes(key[0], key[1], duration)
+                    spotify_records.append((key[0], key[1], duration))
                 else:
                     minute_records.append((key[0], key[1], key[2], duration))
-            if minute_records:
+            if spotify_records and minute_records:
+                await asyncio.gather(
+                    self.db.activity.add_spotify_minutes_batch(spotify_records),
+                    self.db.games.add_game_minutes_batch(minute_records),
+                )
+            elif spotify_records:
+                await self.db.activity.add_spotify_minutes_batch(spotify_records)
+            elif minute_records:
                 await self.db.games.add_game_minutes_batch(minute_records)
 
         sessions_to_start: list[tuple[int, int, str, datetime.datetime]] = []
-        for m, main_id, _current_games in member_games.values():
-            _, has_spotify = self._extract_activities(m)
+        for m, main_id, _current_games, has_spotify in member_games.values():
             if has_spotify:
                 self.active_players.setdefault((main_id, guild.id, "Spotify"), set()).add(m.id)
 
@@ -213,7 +243,7 @@ class GameTracker:
 
         role_assignments: list[tuple[discord.Member, int, str]] = []
         queued_role_keys: set[tuple[int, str]] = set()
-        for m, main_id, current_games in member_games.values():
+        for m, main_id, current_games, _has_spotify in member_games.values():
             for game in current_games:
                 key = (main_id, guild.id, game)
                 players = self.active_players.setdefault(key, set())
@@ -258,10 +288,12 @@ class GameTracker:
                     self.db.history.log_roles_batch([(mid, gid, gname, "ADDED") for mid, gid, gname, _ in activity_records]),
                 )
         if all_stale or sessions_to_start or assigned_count:
-            log.debug(
+            log.info(
                 f"Game startup sync for {guild.name} ({guild.id}): ended={len(all_stale)}, "
                 f"started={len(sessions_to_start)}, roles_assigned={assigned_count}."
             )
+        else:
+            log.debug(f"Game startup sync for {guild.name} ({guild.id}): no active or stale sessions.")
 
     async def handle_presence_update(self, before: discord.Member, after: discord.Member) -> None:
         if after.bot or not after.guild:
@@ -340,6 +372,10 @@ class GameTracker:
                 players.discard(member.id)
                 if not players:
                     self.active_players.pop(key, None)
+                    log.debug(
+                        f"Closing game/Spotify session '{key[2]}' on member departure: "
+                        f"member={member.id}, main={main_id}, guild={guild_id}."
+                    )
                     await self._stop_session(main_id, guild_id, key[2], is_spotify=(key[2] == "Spotify"))
 
     async def cleanup_inactive_roles(self, bot) -> None:

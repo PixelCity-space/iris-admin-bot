@@ -1,12 +1,20 @@
 """Audit log channel routing, Discord audit-log moderator lookups, and archive snapshot resolution."""
 
 from collections.abc import Sequence
+from typing import Any
 
 import discord
 
-from iris.config import Config, log
+from iris.config import Config, Messages, log
 from iris.discord.checks import is_loggable_author_id, is_loggable_user
-from iris.ui.logging import LogCardView, LogField, build_actor_log_card, build_archived_log_card
+from iris.services.archive import extract_archive_content
+from iris.ui.logging import (
+    LogCardView,
+    LogField,
+    build_actor_log_card,
+    build_archived_log_card,
+    build_member_log_card,
+)
 from iris.utils import ensure_utc, utc_now
 
 
@@ -183,4 +191,163 @@ class AuditLogService:
         if not Config.LOGGING.get("archive", {}).get("enabled", False):
             return None
         return await self.archive.resolve_before_edit_message(message_id, after_content)
+
+    async def build_message_delete_card(self, message, message_id: int, title: str) -> LogCardView | None:
+        """Build a delete audit log card from a cached message or archived snapshot."""
+        if message:
+            if not self.should_log_user(message.author, bool(message.guild)):
+                log.debug(
+                    f"Skipped delete log for msg {message_id}: author {message.author.id} excluded by log policy."
+                )
+                return None
+            fields: list[LogField] = [
+                LogField(Messages.FIELD_CONTENT, extract_archive_content(message) or Messages.LOG_EMPTY_CONTENT),
+            ]
+            if message.attachments:
+                fields.append(LogField(Messages.FIELD_ATTACHMENTS, "\n".join(a.url for a in message.attachments)))
+            return build_member_log_card(message.author, title, Config.COLOR_DANGER, fields=fields)
+
+        archive_msg = await self.resolve_deleted_archived_message(message_id)
+        if not archive_msg:
+            log.debug(f"Skipped delete log for uncached msg {message_id}: not found in archive.")
+            return None
+        if not self.is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
+            log.debug(
+                f"Skipped delete log for archived msg {message_id}: author {archive_msg['user_id']} excluded."
+            )
+            return None
+
+        fields = [
+            LogField(Messages.FIELD_CONTENT_ARCHIVED, archive_msg["content"] or Messages.LOG_EMPTY_CONTENT),
+        ]
+        if archive_msg["attachments"]:
+            fields.append(LogField(Messages.FIELD_ATTACHMENTS, archive_msg["attachments"]))
+        return self.build_archived_card(archive_msg, title, Config.COLOR_DANGER, fields=fields)
+
+    async def build_bulk_message_delete_card(
+        self,
+        guild: discord.Guild | None,
+        channel_id: int,
+        guild_id: int | None,
+        message_ids: Sequence[int],
+        cached_messages: Sequence[Any],
+        title: str,
+    ) -> LogCardView | None:
+        """Build a bulk-delete audit card combining cached messages, archived snapshots, and moderator lookup."""
+        if not message_ids:
+            return None
+
+        cached_by_id = {m.id: m for m in cached_messages}
+        missing_ids: list[int] = [mid for mid in message_ids if mid not in cached_by_id]
+        archived_map = await self.resolve_deleted_archived_messages_batch(missing_ids)
+
+        excerpts: list[str] = []
+        loggable_count = 0
+        for mid in sorted(message_ids):
+            cached = cached_by_id.get(mid)
+            if cached is not None:
+                if not self.should_log_user(cached.author, bool(cached.guild)):
+                    continue
+                loggable_count += 1
+                if len(excerpts) < 15:
+                    body = cached.content or (
+                        ", ".join(a.url for a in cached.attachments) if cached.attachments else Messages.LOG_EMPTY_CONTENT
+                    )
+                    excerpts.append(f"• `@{cached.author.name}`: {body[:180]}")
+            else:
+                arch = archived_map.get(mid)
+                if arch is not None:
+                    if not self.is_archived_author_allowed(arch["user_id"], arch["is_bot"]):
+                        continue
+                    loggable_count += 1
+                    if len(excerpts) < 15:
+                        body = arch["content"] or arch["attachments"] or Messages.LOG_EMPTY_CONTENT
+                        excerpts.append(f"• `@{arch['username']}`: {body[:180]}")
+                else:
+                    loggable_count += 1
+
+        if loggable_count == 0:
+            log.debug(
+                f"Bulk delete in channel={channel_id} (guild={guild_id}) "
+                f"ignored: all {len(message_ids)} message(s) excluded by logging policy."
+            )
+            return None
+
+        moderator = (
+            await self.get_audit_log_user(guild, discord.AuditLogAction.message_bulk_delete)
+            if guild is not None
+            else None
+        )
+
+        fields: list[LogField] = [LogField(Messages.FIELD_DELETED_COUNT, loggable_count, inline=True)]
+        if moderator:
+            fields.append(LogField(Messages.FIELD_MODERATOR, moderator.mention, inline=True))
+        if excerpts:
+            fields.append(LogField(Messages.FIELD_CONTENT_ARCHIVED, "\n".join(excerpts)))
+
+        view = self.build_audit_card_from_user(moderator, title, Config.COLOR_DANGER, fields=fields)
+        if view is None:
+            log.warning(
+                f"Skipped bulk delete log card in channel={channel_id} "
+                f"(guild={guild_id}): build_audit_card_from_user returned None."
+            )
+        return view
+
+    async def build_message_edit_card(
+        self,
+        before_msg,
+        payload_data: dict[str, Any],
+        message_id: int,
+        title: str,
+    ) -> LogCardView | None:
+        """Build a message-edit audit log card from cached message or pre-edit archive snapshot."""
+        after_content = payload_data.get("content")
+        if before_msg:
+            if not self.should_log_user(before_msg.author, bool(before_msg.guild)):
+                log.debug(
+                    f"Skipped edit log for cached msg {message_id}: author {before_msg.author.id} excluded."
+                )
+                return None
+            if after_content is None or before_msg.content == after_content:
+                return None
+
+            fields = [
+                LogField(Messages.FIELD_BEFORE, before_msg.content or Messages.LOG_EMPTY_CONTENT),
+                LogField(Messages.FIELD_AFTER, after_content or Messages.LOG_EMPTY_CONTENT),
+            ]
+            return build_member_log_card(before_msg.author, title, Config.COLOR_WARNING, fields=fields)
+
+        author_data = payload_data.get("author", {})
+        if not self.is_archived_author_allowed(author_data.get("id"), bool(author_data.get("bot"))):
+            log.debug(f"Skipped edit log for uncached msg {message_id}: payload author excluded.")
+            return None
+        if after_content is None:
+            log.debug(f"Skipped edit log for uncached msg {message_id}: payload has no content.")
+            return None
+
+        archive_msg = await self.resolve_edited_archived_message(message_id, after_content)
+        if not archive_msg:
+            log.debug(f"Skipped edit log for uncached msg {message_id}: not found in archive.")
+            return None
+        if not self.is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
+            log.debug(
+                f"Skipped edit log for archived msg {message_id}: author {archive_msg['user_id']} excluded."
+            )
+            return None
+
+        before_content = archive_msg["content"]
+        if before_content == after_content:
+            return None
+
+        fields = [
+            LogField(Messages.FIELD_BEFORE, before_content or Messages.LOG_EMPTY_CONTENT),
+            LogField(Messages.FIELD_AFTER, after_content or Messages.LOG_EMPTY_CONTENT),
+        ]
+        return self.build_archived_card(
+            archive_msg,
+            title,
+            Config.COLOR_WARNING,
+            fields=fields,
+            fallback_message_id=message_id,
+        )
 

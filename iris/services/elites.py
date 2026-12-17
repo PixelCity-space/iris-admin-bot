@@ -7,10 +7,76 @@ from collections import OrderedDict
 
 import discord
 
-from iris.config import ELITE_CATEGORY_CONFIG_MAP, Config, log
+from iris.config import ELITE_CATEGORY_CONFIG_MAP, Config, Messages, log
 from iris.discord.role_provisioning import sync_elite_roles
 from iris.discord.role_sync import safe_edit_member_roles
+from iris.ui.icons import Icons
 from iris.utils import ensure_utc, utc_now
+
+
+def get_category_specs() -> dict[str, tuple[str, str, str]]:
+    """Return localized (icon, label, unit_suffix) metadata per Spotlight category."""
+    return {
+        "spotify": (str(Icons.SPOTIFY), Messages.CAT_SPOTIFY, Messages.VIS_MIN_SUFFIX),
+        "gamer_total": (str(Icons.GAMER), Messages.CAT_GAMER_TOTAL, Messages.VIS_MIN_SUFFIX),
+        "gamer_variety": (str(Icons.VARIETY), Messages.CAT_GAMER_VARIETY, f" {Messages.ELITE_UNIT_GAMES}"),
+        "streamer": (str(Icons.STREAMER), Messages.CAT_STREAMER, Messages.VIS_MIN_SUFFIX),
+        "media": (str(Icons.MEME), Messages.CAT_MEME, f" {Messages.ELITE_UNIT_MEDIA}"),
+    }
+
+
+def format_metric_value(cat_id: str, value: float | int) -> str:
+    """Format a weekly Spotlight metric value with its localized unit."""
+    specs = get_category_specs()
+    if cat_id not in specs:
+        raise ValueError(f"Unknown Spotlight category: {cat_id!r}")
+    return f"{round(value)}{specs[cat_id][2]}"
+
+
+def get_category_labels() -> dict[str, str]:
+    """Return icon-prefixed localized category labels keyed by category ID."""
+    return {cat_id: f"{icon} {label}" for cat_id, (icon, label, _unit) in get_category_specs().items()}
+
+
+def _get_elite_category_config(cat_id: str) -> dict | None:
+    cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(cat_id)
+    cfg = Config.ELITE_ROLES.get(cfg_key) if cfg_key else None
+    if cfg is not None and not isinstance(cfg, dict):
+        raise TypeError(f"Config.ELITE_ROLES[{cfg_key!r}] must be a dict, got {type(cfg).__name__}")
+    return cfg
+
+
+def is_elite_category_enabled(cat_id: str) -> bool:
+    """Return True if the Spotlight category is enabled in Config.ELITE_ROLES."""
+    cfg = _get_elite_category_config(cat_id)
+    return cfg is None or cfg.get("enabled", True) is not False
+
+
+def resolve_elite_role(
+    guild: discord.Guild,
+    cat_id: str,
+    *,
+    role_ids: dict[str, int] | None = None,
+) -> discord.Role | None:
+    """Resolve the Discord Role for a Spotlight category using pre-resolved IDs, config role_id, or name fallback."""
+    rid = (role_ids or {}).get(cat_id)
+    role = guild.get_role(rid) if rid else None
+    if role is not None:
+        return role
+
+    cfg = _get_elite_category_config(cat_id)
+    if cfg is None:
+        return None
+    cfg_rid = int(cfg.get("role_id") or 0)
+    role = guild.get_role(cfg_rid) if cfg_rid else None
+    if role is None and cfg.get("name"):
+        role = discord.utils.get(guild.roles, name=cfg["name"])
+        if role is not None:
+            log.warning(
+                f"Spotlight fell back to name lookup '{cfg['name']}' -> role {role.id} "
+                f"(cat={cat_id}, guild={getattr(guild, 'id', None)}, role_id={rid or cfg_rid})."
+            )
+    return role
 
 
 def select_top_eligible_elites(guild: discord.Guild, candidates, limit: int = 2) -> list[tuple[int, float | int]]:
@@ -144,16 +210,21 @@ class ElitesService:
         roles_to_remove = set()
         for category, user_id in last_elites.items():
             member = guild.get_member(user_id)
-            if member:
-                cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(category)
-                role_id = resolved_role_ids.get(cfg_key, 0) if cfg_key else 0
-                if not role_id:
-                    log.warning(
-                        f"Could not resolve previous Elite role for category '{category}' "
-                        f"(user={user_id}, guild={guild.id}) during removal check."
-                    )
-                elif (member.id, role_id) not in new_role_pairs:
-                    roles_to_remove.add((member, role_id))
+            if not member:
+                log.debug(
+                    f"Skipped removing previous Elite role for category '{category}' "
+                    f"(user={user_id}, guild={guild.id}): member not in guild cache."
+                )
+                continue
+            cfg_key = ELITE_CATEGORY_CONFIG_MAP.get(category)
+            role_id = resolved_role_ids.get(cfg_key, 0) if cfg_key else 0
+            if not role_id:
+                log.warning(
+                    f"Could not resolve previous Elite role for category '{category}' "
+                    f"(user={user_id}, guild={guild.id}) during removal check."
+                )
+            elif (member.id, role_id) not in new_role_pairs:
+                roles_to_remove.add((member, role_id))
 
         async def _remove_prev_role(member: discord.Member, rid: int) -> None:
             role = guild.get_role(rid)
@@ -274,34 +345,21 @@ class ElitesService:
             self._get_weekly_elite_stats_cached(guild.id, start_date, today),
             self._get_user_weekly_and_wins_cached(guild.id, main_id, start_date, today),
         )
-        elite_data: dict[str, tuple[int, float | int, str]] = {}
+        elite_data: dict[str, tuple[int, float | int]] = {}
         runner_ups: dict[str, tuple[int, float | int]] = {}
         role_ids: dict[str, int] = {}
 
-        for cat_id, cfg_key in ELITE_CATEGORY_CONFIG_MAP.items():
-            cfg = Config.ELITE_ROLES.get(cfg_key)
-            if cfg is not None:
-                if not isinstance(cfg, dict):
-                    raise TypeError(f"Config.ELITE_ROLES[{cfg_key!r}] must be a dict, got {type(cfg).__name__}")
-                if cfg.get("enabled", True) is False:
-                    continue
-                rid = int(cfg.get("role_id") or 0)
-                role = guild.get_role(rid) if rid else None
-                if role is None and cfg.get("name"):
-                    role = discord.utils.get(guild.roles, name=cfg["name"])
-                    if role is not None:
-                        log.warning(
-                            f"Spotlight fell back to name lookup '{cfg['name']}' -> role {role.id} "
-                            f"in guild={guild.id} (configured role_id={rid})."
-                        )
-                if role is not None:
-                    role_ids[cat_id] = role.id
+        for cat_id in ELITE_CATEGORY_CONFIG_MAP:
+            if not is_elite_category_enabled(cat_id):
+                continue
+            role = resolve_elite_role(guild, cat_id)
+            if role is not None:
+                role_ids[cat_id] = role.id
 
             top_two = select_top_eligible_elites(guild, stats.get(cat_id, []), limit=2)
             if top_two:
                 uid, val = top_two[0]
-                role_label = cfg.get("name", cat_id) if cfg is not None else cat_id
-                elite_data[cat_id] = (uid, val, f"**{role_label}:** {{name}} ({{value}})")
+                elite_data[cat_id] = (uid, val)
                 if len(top_two) > 1:
                     runner_ups[cat_id] = top_two[1]
 

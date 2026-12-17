@@ -98,6 +98,7 @@ class AnalyticsService:
                 Messages.CHART_Y_DAY,
                 day_names,
                 cbar_label=Messages.VIS_EVENTS,
+                use_cache=False,
             )
             if buf is None:
                 log.warning(f"/server-analysis chart renderer returned None: guild={guild_id}, type={chart_type}, days={days}")
@@ -158,6 +159,7 @@ class AnalyticsService:
             x_lbl,
             y_lbl,
             min_suffix=suffix,
+            use_cache=False,
         )
         if buf is None:
             log.warning(f"/server-analysis chart renderer returned None: guild={guild_id}, type={chart_type}, days={days}")

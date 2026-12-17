@@ -397,10 +397,12 @@ class ServerExporter:
         if "games" in include:
             tasks["monthly_stats"] = self.db.games.get_game_stats_report(guild.id, "monthly")
             tasks["alltime_stats"] = self.db.games.get_game_stats_report(guild.id, "alltime")
-            tasks["player_rows"] = self.db.games.get_all_game_players(guild.id)
+            tasks["player_rows"] = self.db.games.get_all_game_players(
+                guild.id, limit_per_game=_EXPORT_GAME_TOP_PLAYERS_LIMIT
+            )
         if "logs" in include:
             limit = Config.REPORT_LOG_LIMIT
-            tasks["streams"] = self.db.voice.get_stream_history(guild.id, days=days)
+            tasks["streams"] = self.db.voice.get_stream_history(guild.id, days=days, limit=limit)
             tasks["membership"] = self.db.history.get_membership_logs(guild.id, limit=limit)
             tasks["game_roles"] = self.db.history.get_role_history(guild.id, limit=limit)
 

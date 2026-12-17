@@ -223,7 +223,7 @@ async def sync_elite_roles(guild: discord.Guild, elites_repo) -> dict[str, int]:
     active_entries: dict[str, dict] = {
         key: data
         for key, data in role_configs.items()
-        if key not in ("title", "footer", "retired_names")
+        if key != "retired_names"
         and isinstance(data, dict)
         and data.get("enabled", True) is not False
     }

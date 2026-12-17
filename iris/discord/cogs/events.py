@@ -63,7 +63,9 @@ class EventsCog(commands.Cog):
     async def _reconcile_guild_on_ready(self, guild: discord.Guild, db_sessions: dict, now) -> None:
         try:
             await sync_managed_system_roles(guild)
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error syncing managed roles for {guild.name} ({guild.id}): {e}", exc_info=True)
 
         human_members = [m for m in guild.members if not m.bot]
@@ -97,19 +99,17 @@ class EventsCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        try:
-            await self.tracker.load_franchises()
-            db_sessions = await self.db.voice.get_active_voice_sessions()
-            log.info(
-                f"Cog Events: Bot ready as {self.bot.user} across {len(self.bot.guilds)} guild(s) "
-                f"({len(db_sessions)} persisted voice session(s))."
-            )
-            now = utc_now()
-            if self.bot.guilds:
-                await asyncio.gather(*(self._reconcile_guild_on_ready(g, db_sessions, now) for g in self.bot.guilds))
-        finally:
-            if self.bot.startup_reconciled is not None:
-                self.bot.startup_reconciled.set()
+        await self.tracker.load_franchises()
+        db_sessions = await self.db.voice.get_active_voice_sessions()
+        log.info(
+            f"Cog Events: Bot ready as {self.bot.user} across {len(self.bot.guilds)} guild(s) "
+            f"({len(db_sessions)} persisted voice session(s))."
+        )
+        now = utc_now()
+        if self.bot.guilds:
+            await asyncio.gather(*(self._reconcile_guild_on_ready(g, db_sessions, now) for g in self.bot.guilds))
+        if self.bot.startup_reconciled is not None:
+            self.bot.startup_reconciled.set()
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
@@ -121,7 +121,9 @@ class EventsCog(commands.Cog):
 
         try:
             await self.activity_tracker.handle_message(message)
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(
                 f"Error in on_message handler (guild={message.guild.id}, channel={message.channel.id}, "
                 f"msg={message.id}, author={message.author.id}): {e}",
@@ -132,7 +134,9 @@ class EventsCog(commands.Cog):
     async def on_presence_update(self, before, after):
         try:
             await self.tracker.handle_presence_update(before, after)
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(
                 f"Error in on_presence_update for {after.id} (guild={getattr(after.guild, 'id', None)}): {e}",
                 exc_info=True,
@@ -152,7 +156,9 @@ class EventsCog(commands.Cog):
 
             session = getattr(self.bot, "http_session", None)
             await NotificationService.send_notification(member, Config.WELCOME, session=session)
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in on_member_join for {member.id} (guild={member.guild.id}): {e}", exc_info=True)
 
     @commands.Cog.listener()
@@ -167,14 +173,18 @@ class EventsCog(commands.Cog):
 
             session = getattr(self.bot, "http_session", None)
             await NotificationService.send_notification(member, Config.LEAVE, session=session)
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(f"Error in on_member_remove for {member.id} (guild={member.guild.id}): {e}", exc_info=True)
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member, before, after):
         try:
             await self.voice_tracker.handle_voice_state_update(member, before, after)
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(
                 f"Error in on_voice_state_update for {member.id} (guild={member.guild.id}, "
                 f"before_ch={getattr(before.channel, 'id', None)}, "
@@ -186,7 +196,9 @@ class EventsCog(commands.Cog):
     async def on_raw_reaction_add(self, payload):
         try:
             await self.activity_tracker.handle_raw_reaction_add(payload)
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(
                 f"Error in on_raw_reaction_add (guild={getattr(payload, 'guild_id', None)}, "
                 f"channel={getattr(payload, 'channel_id', None)}, msg={getattr(payload, 'message_id', None)}, "

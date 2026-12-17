@@ -232,7 +232,12 @@ class ActivityTracker:
         if not payload.guild_id or is_channel_excluded(payload.channel_id):
             return
         guild = self.bot.get_guild(payload.guild_id)
-        if not guild or is_channel_excluded(payload.channel_id, guild):
+        if not guild:
+            log.debug(
+                f"Ignored reaction on msg={payload.message_id}: guild {payload.guild_id} not in bot cache."
+            )
+            return
+        if is_channel_excluded(payload.channel_id, guild):
             return
 
         member = payload.member or guild.get_member(payload.user_id)
@@ -290,25 +295,41 @@ class ActivityTracker:
             return
 
         author_info = await self.resolve_message_author_info(channel, payload.message_id)
-        if author_info and not author_info[1]:
-            target_main_id = Config.get_main_id(author_info[0])
-            if target_main_id != main_id:
-                if self.buffer.enabled:
-                    self.buffer.enqueue_reaction_log(
-                        main_id,
-                        target_main_id,
-                        guild.id,
-                        channel.id,
-                        payload.message_id,
-                        str(payload.emoji),
-                        now,
-                    )
-                else:
-                    await self.db.activity.log_reaction_interaction(
-                        user_id=main_id,
-                        target_user_id=target_main_id,
-                        guild_id=guild.id,
-                        channel_id=channel.id,
-                        message_id=payload.message_id,
-                        emoji=str(payload.emoji),
-                    )
+        if not author_info:
+            log.debug(
+                f"Skipped reaction interaction log for msg={payload.message_id} in guild={guild.id}: "
+                f"message author could not be resolved."
+            )
+            return
+        if author_info[1]:
+            log.debug(
+                f"Skipped reaction interaction log for msg={payload.message_id} in guild={guild.id}: "
+                f"target author {author_info[0]} is a bot."
+            )
+            return
+        target_main_id = Config.get_main_id(author_info[0])
+        if target_main_id == main_id:
+            log.debug(
+                f"Skipped reaction interaction log for msg={payload.message_id} in guild={guild.id}: "
+                f"self-reaction by main={main_id}."
+            )
+            return
+        if self.buffer.enabled:
+            self.buffer.enqueue_reaction_log(
+                main_id,
+                target_main_id,
+                guild.id,
+                channel.id,
+                payload.message_id,
+                str(payload.emoji),
+                now,
+            )
+        else:
+            await self.db.activity.log_reaction_interaction(
+                user_id=main_id,
+                target_user_id=target_main_id,
+                guild_id=guild.id,
+                channel_id=channel.id,
+                message_id=payload.message_id,
+                emoji=str(payload.emoji),
+            )

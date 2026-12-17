@@ -68,6 +68,7 @@ class AdminCog(commands.Cog):
     async def sync_slash(self, interaction: discord.Interaction, mode: str = "guild"):
         guild = interaction.guild
         if guild is None:
+            log.debug(f"Ignored /sync command outside guild context by {interaction.user.id}.")
             await interaction.response.send_message(Messages.ERR_NO_PERMISSION, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)

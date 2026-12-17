@@ -82,10 +82,22 @@ class VoiceRepository(BaseRepository):
             rows = await conn.fetch("SELECT * FROM active_voice_sessions")
             return {(r["guild_id"], r["user_id"]): dict(r) for r in rows}
 
-    async def get_stream_history(self, guild_id: int, days: int = 7):
+    async def get_stream_history(self, guild_id: int, days: int = 7, limit: int | None = None):
         days = require_positive_int(days, "days")
+        if limit is not None:
+            limit = require_positive_int(limit, "limit")
         cutoff = to_naive_utc(utc_now() - datetime.timedelta(days=days))
         async with self.pool.acquire() as conn:
+            if limit is not None:
+                return await conn.fetch("""
+                    SELECT user_id, start_time, duration_minutes, stream_detail, channel_id
+                    FROM voice_sessions
+                    WHERE guild_id = $1
+                      AND start_time >= $2
+                      AND is_streaming = TRUE
+                    ORDER BY start_time DESC
+                    LIMIT $3
+                """, guild_id, cutoff, limit)
             return await conn.fetch("""
                 SELECT user_id, start_time, duration_minutes, stream_detail, channel_id
                 FROM voice_sessions

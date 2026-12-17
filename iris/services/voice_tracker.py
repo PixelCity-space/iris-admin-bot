@@ -27,33 +27,6 @@ class VoiceTracker:
     def inactivity(self) -> InactivityService:
         return self.bot.inactivity
 
-    @staticmethod
-    def _get_active_voice_channel(
-        linked_accounts: list[discord.Member],
-        fallback: discord.abc.GuildChannel | None = None,
-        channel_humans_cache: dict[int, set[int]] | None = None,
-    ) -> discord.abc.GuildChannel | None:
-        best_channel: discord.abc.GuildChannel | None = None
-        best_score = -1.0
-        for acc in linked_accounts:
-            if (
-                not acc.voice
-                or not acc.voice.channel
-                or acc.voice.channel.id == Config.AFK_CHANNEL_ID
-                or acc.voice.channel == getattr(acc.guild, "afk_channel", None)
-                or acc.voice.self_deaf
-                or acc.voice.deaf
-            ):
-                continue
-            base, s_bonus, v_bonus, _, _, _ = VoiceRules.get_voice_components(
-                acc, channel_humans_cache=channel_humans_cache
-            )
-            score = float(base + s_bonus + v_bonus)
-            if score > best_score:
-                best_score = score
-                best_channel = acc.voice.channel
-        return best_channel if best_channel is not None else fallback
-
     async def _start_tracking(
         self,
         session_key: tuple[int, int],
@@ -235,7 +208,7 @@ class VoiceTracker:
         recovered_count = 0
         finalized_count = 0
         channel_humans_cache: dict[int, set[int]] = {}
-        sem = asyncio.Semaphore(8)
+        sem = asyncio.Semaphore(4)
 
         async def _run_guarded(coro):
             async with sem:
@@ -263,7 +236,7 @@ class VoiceTracker:
                 is_qual = VoiceRules.is_any_qualified(linked_accounts, channel_humans_cache=channel_humans_cache)
 
                 voice_channel = m.voice.channel if m.voice else None
-                active_channel = self._get_active_voice_channel(
+                active_channel = VoiceRules.get_best_active_channel(
                     linked_accounts, voice_channel, channel_humans_cache=channel_humans_cache
                 )
                 if active_channel is None:
@@ -529,7 +502,7 @@ class VoiceTracker:
 
         if prev_sess is not None:
             active_channel = (
-                self._get_active_voice_channel(
+                VoiceRules.get_best_active_channel(
                     linked_accounts, after.channel, channel_humans_cache=channel_humans_cache
                 )
                 if active_now
@@ -585,7 +558,7 @@ class VoiceTracker:
                     )
             await self.inactivity.update_stage_roles(member, main_id)
         elif active_now:
-            active_channel = self._get_active_voice_channel(
+            active_channel = VoiceRules.get_best_active_channel(
                 linked_accounts, after.channel, channel_humans_cache=channel_humans_cache
             )
             if active_channel is None:

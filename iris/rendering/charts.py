@@ -48,12 +48,22 @@ def _figure_to_bytes(fig: Figure, dpi: int = 150, **savefig_kwargs) -> io.BytesI
     return buf
 
 
-def draw_peak_heatmap(data, title, x_label, y_label, day_names, cbar_label="Events") -> io.BytesIO:
+def draw_peak_heatmap(
+    data,
+    title,
+    x_label,
+    y_label,
+    day_names,
+    cbar_label="Events",
+    *,
+    use_cache: bool = True,
+) -> io.BytesIO:
     norm_data = tuple((int(day), int(hour), int(count)) for day, hour, count in data)
     cache_key = ("peak", norm_data, title, x_label, y_label, tuple(day_names), cbar_label)
-    cached = _get_cached_chart(cache_key)
-    if cached is not None:
-        return cached
+    if use_cache:
+        cached = _get_cached_chart(cache_key)
+        if cached is not None:
+            return cached
 
     log.info("Generating peak heatmap")
     grid = [[0] * 24 for _ in range(7)]
@@ -97,19 +107,29 @@ def draw_peak_heatmap(data, title, x_label, y_label, day_names, cbar_label="Even
     ax.set_xlabel(x_label, fontsize=12, parse_math=False)
     ax.set_ylabel(y_label, fontsize=12, parse_math=False)
 
-    return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=120))
+    buf = _figure_to_bytes(fig, dpi=120)
+    return _store_cached_chart(cache_key, buf) if use_cache else buf
 
 
-def draw_voice_usage_bars(data, title, x_label, y_label, min_suffix="m") -> io.BytesIO | None:
+def draw_voice_usage_bars(
+    data,
+    title,
+    x_label,
+    y_label,
+    min_suffix="m",
+    *,
+    use_cache: bool = True,
+) -> io.BytesIO | None:
     if not data:
         return None
 
     sorted_data = sorted(data, key=lambda row: float(row[1]), reverse=True)
     norm_data = tuple((str(row[0]), round(float(row[1]), 4)) for row in sorted_data)
     cache_key = ("bars", norm_data, title, x_label, y_label, min_suffix)
-    cached = _get_cached_chart(cache_key)
-    if cached is not None:
-        return cached
+    if use_cache:
+        cached = _get_cached_chart(cache_key)
+        if cached is not None:
+            return cached
 
     log.info("Generating voice usage bars")
     channels = [row[0] for row in norm_data]
@@ -150,7 +170,8 @@ def draw_voice_usage_bars(data, title, x_label, y_label, min_suffix="m") -> io.B
     ax.set_xlabel(x_label, fontsize=12, parse_math=False)
     ax.set_ylabel(y_label, fontsize=12, parse_math=False)
 
-    return _store_cached_chart(cache_key, _figure_to_bytes(fig, dpi=120))
+    buf = _figure_to_bytes(fig, dpi=120)
+    return _store_cached_chart(cache_key, buf) if use_cache else buf
 
 
 def draw_user_activity_chart(

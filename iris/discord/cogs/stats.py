@@ -29,6 +29,7 @@ class StatsCog(commands.Cog):
     async def top(self, interaction: discord.Interaction, timeframe: str = "alltime"):
         guild = interaction.guild
         if guild is None:
+            log.debug(f"Ignored /top command outside guild context by {interaction.user.id}.")
             await send_interaction_error(
                 interaction,
                 Messages.ERR_GENERIC.format(e="This command can only be used in a server."),
@@ -115,6 +116,7 @@ class StatsCog(commands.Cog):
     async def me(self, interaction: discord.Interaction):
         guild = interaction.guild
         if guild is None:
+            log.debug(f"Ignored /me command outside guild context by {interaction.user.id}.")
             await send_interaction_error(
                 interaction,
                 Messages.ERR_GENERIC.format(e="This command can only be used in a server."),

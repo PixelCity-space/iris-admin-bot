@@ -10,6 +10,30 @@ from iris.utils.formatting import is_hex_color, parse_color
 _VALID_PRESENCE_CATEGORIES = frozenset({"stats", "elites", "games", "sassy"})
 _VALID_BUTTON_STYLES = frozenset({"primary", "secondary", "success", "danger", "blurple", "grey", "gray", "green", "red"})
 _VALID_NOTIF_MODES = frozenset({"image", "embed"})
+_VALID_ROLE_SYNC_KEYS = frozenset({"stage_1", "stage_2", "basic_member"})
+_VALID_ELITE_KEYS = frozenset({"spotify", "godgamer", "variety", "streamer", "media", "hall_of_fame", "retired_names"})
+_VALID_LOG_EVENTS = frozenset({
+    "message_delete",
+    "message_edit",
+    "member_join",
+    "member_leave",
+    "member_ban",
+    "member_unban",
+    "member_update",
+    "role_create",
+    "role_delete",
+    "role_update",
+    "emoji_create",
+    "emoji_delete",
+    "emoji_update",
+    "channel_create",
+    "channel_delete",
+    "channel_update",
+    "voice_join",
+    "voice_leave",
+    "voice_switch",
+    "command_logs",
+})
 _CARD_COLOR_KEYS = (
     "card_main_color",
     "card_sub_color",
@@ -47,6 +71,8 @@ def _validate_role_sync(role_sync: dict) -> str | None:
     if not isinstance(role_sync, dict):
         return "roles.role_sync must be an object in config/bot.json"
     for key, entry in role_sync.items():
+        if key not in _VALID_ROLE_SYNC_KEYS:
+            return f"Unknown roles.role_sync key {key!r} in config/bot.json"
         if not isinstance(entry, dict):
             return f"roles.role_sync.{key} must be an object in config/bot.json"
         enabled = entry.get("enabled", True)
@@ -73,7 +99,9 @@ def _validate_elites(elite_roles: dict) -> str | None:
     ):
         return "elites.retired_names must be a list of non-empty strings in config/elites.json"
     for elite_key, elite_cfg in elite_roles.items():
-        if elite_key in ("title", "footer", "retired_names"):
+        if elite_key not in _VALID_ELITE_KEYS:
+            return f"Unknown elites key {elite_key!r} in config/elites.json"
+        if elite_key == "retired_names":
             continue
         if not isinstance(elite_cfg, dict):
             return f"elites.{elite_key} must be an object in config/elites.json"
@@ -107,6 +135,23 @@ def _validate_notifications(cfg) -> str | None:
             return f"{notif_key}.mode must be 'image' or 'embed' in config/notifications.json"
         if "channel_id" in notif_cfg and not _is_non_negative_int(notif_cfg["channel_id"]):
             return f"{notif_key}.channel_id must be a non-negative integer in config/notifications.json"
+        if notif_cfg.get("enabled") is True and not _is_positive_int(notif_cfg.get("channel_id")):
+            return f"{notif_key}.channel_id must be a positive integer when enabled is true in config/notifications.json"
+        if "fields" in notif_cfg:
+            fields = notif_cfg["fields"]
+            if not isinstance(fields, list):
+                return f"{notif_key}.fields must be a list in config/notifications.json"
+            for idx, field in enumerate(fields):
+                if not isinstance(field, dict):
+                    return f"{notif_key}.fields[{idx}] must be an object in config/notifications.json"
+                f_name = field.get("name")
+                f_val = field.get("value")
+                if not isinstance(f_name, str) or not f_name.strip():
+                    return f"{notif_key}.fields[{idx}].name must be a non-empty string in config/notifications.json"
+                if not isinstance(f_val, str) or not f_val.strip():
+                    return f"{notif_key}.fields[{idx}].value must be a non-empty string in config/notifications.json"
+                if "inline" in field and not isinstance(field["inline"], bool):
+                    return f"{notif_key}.fields[{idx}].inline must be a boolean in config/notifications.json"
         if "images" in notif_cfg:
             imgs = notif_cfg["images"]
             if not isinstance(imgs, list) or any(not isinstance(i, str) for i in imgs):
@@ -176,6 +221,8 @@ def _validate_logging(logging_cfg: dict) -> str | None:
         if not isinstance(events, dict):
             return "logging.events must be an object in config/logging.json"
         for ev_name, ev_cfg in events.items():
+            if ev_name not in _VALID_LOG_EVENTS:
+                return f"Unknown logging.events key {ev_name!r} in config/logging.json"
             if not isinstance(ev_cfg, dict):
                 return f"logging.events.{ev_name} must be an object in config/logging.json"
             if "enabled" in ev_cfg and not isinstance(ev_cfg["enabled"], bool):

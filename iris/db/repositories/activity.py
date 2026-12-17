@@ -122,26 +122,42 @@ class ActivityRepository(BaseRepository):
         self._notify_domain_mutated("activity", guild_id)
 
     async def add_spotify_minutes(self, user_id: int, guild_id: int, minutes: float) -> None:
+        await self.add_spotify_minutes_batch([(user_id, guild_id, minutes)])
+
+    async def add_spotify_minutes_batch(self, records: list[tuple[int, int, float]]) -> None:
+        """Batch-persist (user_id, guild_id, minutes) Spotify increments on one pooled connection."""
+        if not records:
+            return
         today = utc_today()
         now = to_naive_utc(utc_now())
+        by_user: dict[tuple[int, int], float] = {}
+        for uid, gid, mins in records:
+            key = (uid, gid)
+            by_user[key] = by_user.get(key, 0.0) + mins
+
+        u_ids = [k[0] for k in by_user]
+        g_ids = [k[1] for k in by_user]
+        nows = [now] * len(by_user)
+        mins_list = list(by_user.values())
+        c_ids = [0] * len(by_user)
+        dates = [today] * len(by_user)
+
         async with self.pool.acquire() as conn:
             await conn.execute("""
-                WITH ua AS (
-                    INSERT INTO user_activity (user_id, guild_id, last_active, spotify_minutes)
-                    VALUES ($1, $2, $3, $4)
-                    ON CONFLICT(user_id, guild_id) DO UPDATE SET
-                        spotify_minutes = user_activity.spotify_minutes + EXCLUDED.spotify_minutes
-                ),
-                ds AS (
-                    INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes)
-                    VALUES ($1, $2, 0, $5, $4)
-                    ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
-                        spotify_minutes = daily_stats.spotify_minutes + EXCLUDED.spotify_minutes
-                )
-                SELECT 1
-            """, user_id, guild_id, now, minutes, today)
-        self._notify_domain_mutated("activity", guild_id)
-        self._notify_domain_mutated("elites", guild_id)
+                INSERT INTO user_activity (user_id, guild_id, last_active, spotify_minutes)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::timestamp[], $4::real[])
+                ON CONFLICT(user_id, guild_id) DO UPDATE SET
+                    spotify_minutes = user_activity.spotify_minutes + EXCLUDED.spotify_minutes
+            """, u_ids, g_ids, nows, mins_list)
+            await conn.execute("""
+                INSERT INTO daily_stats (user_id, guild_id, channel_id, date, spotify_minutes)
+                SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::date[], $5::real[])
+                ON CONFLICT(user_id, guild_id, channel_id, date) DO UPDATE SET
+                    spotify_minutes = daily_stats.spotify_minutes + EXCLUDED.spotify_minutes
+            """, u_ids, g_ids, c_ids, dates, mins_list)
+        for gid in {k[1] for k in by_user}:
+            self._notify_domain_mutated("activity", gid)
+            self._notify_domain_mutated("elites", gid)
 
     async def add_voice_minutes(
         self,

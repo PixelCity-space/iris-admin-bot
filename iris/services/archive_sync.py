@@ -1,56 +1,11 @@
-"""Historical Discord channel message backfill state machine and record helper."""
+"""Historical Discord channel message backfill state machine."""
 
 import asyncpg
 import discord
 
 from iris.config import Config, log
 from iris.discord.checks import is_loggable_user
-
-
-def extract_archive_content(message: discord.Message) -> str:
-    """Extract text or structured non-text payload metadata (polls, stickers, forwards) for archive/audit cards."""
-    content = (getattr(message, "content", None) or "").strip()
-    if content:
-        return getattr(message, "content", "") or ""
-
-    parts: list[str] = []
-    for snap in getattr(message, "message_snapshots", None) or ():
-        snap_text = (getattr(snap, "content", None) or "").strip()
-        if snap_text:
-            parts.append(snap_text)
-
-    stickers = getattr(message, "stickers", None) or ()
-    if stickers:
-        names = ", ".join(getattr(s, "name", None) or str(getattr(s, "id", "sticker")) for s in stickers)
-        parts.append(f"[Sticker: {names}]")
-
-    poll = getattr(message, "poll", None)
-    if poll is not None:
-        question = getattr(poll, "question", None)
-        q_text = getattr(question, "text", None) or (str(question) if question else "Poll")
-        parts.append(f"[Poll: {q_text}]")
-
-    voice_msg = getattr(getattr(message, "flags", None), "voice", False)
-    if voice_msg and not parts:
-        parts.append("[Voice message]")
-
-    return "\n".join(parts)
-
-
-def build_archive_record(message: discord.Message, guild_id: int) -> tuple:
-    """Serialize a Discord message into the tuple expected by ArchiveRepository."""
-    attachments = "\n".join(a.url for a in message.attachments) if message.attachments else ""
-    return (
-        message.id,
-        guild_id,
-        message.channel.id,
-        message.author.id,
-        message.author.name,
-        message.author.bot,
-        extract_archive_content(message),
-        attachments,
-        message.created_at,
-    )
+from iris.services.archive import build_archive_record
 
 
 class HistoricalArchiveSync:

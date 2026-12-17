@@ -40,6 +40,7 @@ class AnalyticsCog(commands.Cog):
     async def server_analysis(self, interaction: discord.Interaction, type: str, timeframe: str):
         guild = interaction.guild
         if guild is None:
+            log.debug(f"Ignored /server-analysis command outside guild context by {interaction.user.id}.")
             await send_interaction_error(
                 interaction,
                 get_feedback("ERR_GENERIC", e="This command can only be used in a server."),

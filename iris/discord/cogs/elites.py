@@ -6,12 +6,11 @@ from discord.ext import commands, tasks
 from iris.config import Config, Messages, get_feedback, log
 from iris.discord.base import NON_TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error, send_interaction_error
 from iris.discord.role_provisioning import sync_elite_roles
-from iris.services.elites import ElitesService
+from iris.services.elites import ElitesService, get_category_labels
 from iris.ui.spotlight import (
     ModernEliteLogView,
     ModernElitesView,
     build_personal_progress_lines,
-    get_category_labels,
 )
 from iris.utils import utc_now
 
@@ -34,7 +33,9 @@ class ElitesCog(commands.Cog):
         for guild in self.bot.guilds:
             try:
                 await sync_elite_roles(guild, self.db.elites)
-            except Exception as e:
+            except NON_TRANSIENT_DB_ERRORS:
+                raise
+            except TRANSIENT_TASK_ERRORS as e:
                 log.error(f"Error syncing elite roles on ready for {guild.name} ({guild.id}): {e}", exc_info=True)
 
     @tasks.loop(minutes=30)
@@ -58,7 +59,7 @@ class ElitesCog(commands.Cog):
 
     async def _build_weekly_view(self, guild: discord.Guild, user_id: int) -> ModernElitesView:
         buf = self.bot.activity_tracker.buffer
-        if buf.has_pending:
+        if buf.has_pending_media(guild.id):
             flushed = await buf.flush()
             if not flushed:
                 log.warning(f"Activity flush failed before /elites weekly view (guild={guild.id}, user={user_id}).")
@@ -93,6 +94,7 @@ class ElitesCog(commands.Cog):
     async def elites(self, interaction: discord.Interaction):
         guild = interaction.guild
         if guild is None:
+            log.debug(f"Ignored /elites command outside guild context by {interaction.user.id}.")
             await send_interaction_error(
                 interaction,
                 get_feedback("ERR_GENERIC", e="This command can only be used in a server."),

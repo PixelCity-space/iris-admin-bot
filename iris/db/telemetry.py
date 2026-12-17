@@ -7,10 +7,15 @@ from iris.config import Config, log
 
 _DEFAULT_SLOW_QUERY_MS = 200.0
 _DEFAULT_SLOW_ACQUIRE_MS = 100.0
+_SENTINEL = object()
+_cached_cfg_obj: Any = _SENTINEL
+_cached_cfg_snapshot: dict[str, Any] | None = None
+_cached_telemetry_settings: tuple[bool, float, float] = (True, _DEFAULT_SLOW_QUERY_MS, _DEFAULT_SLOW_ACQUIRE_MS)
 
 
 def _get_telemetry_settings() -> tuple[bool, float, float]:
     """Return (enabled, slow_query_ms, slow_acquire_ms) from Config.LOGGING."""
+    global _cached_cfg_obj, _cached_cfg_snapshot, _cached_telemetry_settings
     if not isinstance(Config.LOGGING, dict):
         raise TypeError(f"Config.LOGGING must be a dict, got {type(Config.LOGGING).__name__}")
     cfg = Config.LOGGING.get("db_telemetry")
@@ -18,6 +23,8 @@ def _get_telemetry_settings() -> tuple[bool, float, float]:
         return True, _DEFAULT_SLOW_QUERY_MS, _DEFAULT_SLOW_ACQUIRE_MS
     if not isinstance(cfg, dict):
         raise TypeError(f"logging.db_telemetry must be a dict, got {type(cfg).__name__}")
+    if cfg is _cached_cfg_obj and cfg == _cached_cfg_snapshot:
+        return _cached_telemetry_settings
     enabled = cfg.get("enabled", True)
     if not isinstance(enabled, bool):
         raise TypeError(f"logging.db_telemetry.enabled must be bool, got {type(enabled).__name__}")
@@ -35,7 +42,11 @@ def _get_telemetry_settings() -> tuple[bool, float, float]:
         or slow_acquire_ms < 0
     ):
         raise ValueError(f"logging.db_telemetry.slow_acquire_ms must be >= 0, got {slow_acquire_ms!r}")
-    return enabled, float(slow_query_ms), float(slow_acquire_ms)
+    parsed = (enabled, float(slow_query_ms), float(slow_acquire_ms))
+    _cached_cfg_obj = cfg
+    _cached_cfg_snapshot = dict(cfg)
+    _cached_telemetry_settings = parsed
+    return parsed
 
 
 def _summarize_sql(sql: str, max_len: int = 140) -> str:

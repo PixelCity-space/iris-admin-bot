@@ -133,9 +133,23 @@ class GamesRepository(BaseRepository):
                 GROUP BY role_name ORDER BY total_minutes DESC{limit_clause}
             """, guild_id)
 
-    async def get_all_game_players(self, guild_id: int):
+    async def get_all_game_players(self, guild_id: int, limit_per_game: int | None = None):
         """Return per-game player breakdowns ordered by game and playtime."""
+        if limit_per_game is not None:
+            limit_per_game = require_positive_int(limit_per_game, "limit_per_game")
         async with self.pool.acquire() as conn:
+            if limit_per_game is not None:
+                return await conn.fetch("""
+                    SELECT role_name, user_id, total_minutes, last_played
+                    FROM (
+                        SELECT role_name, user_id, total_minutes, last_played,
+                               ROW_NUMBER() OVER (PARTITION BY role_name ORDER BY total_minutes DESC) AS rn
+                        FROM game_activity
+                        WHERE guild_id = $1 AND total_minutes > 0
+                    ) ranked
+                    WHERE rn <= $2
+                    ORDER BY role_name ASC, total_minutes DESC
+                """, guild_id, limit_per_game)
             return await conn.fetch("""
                 SELECT role_name, user_id, total_minutes, last_played
                 FROM game_activity

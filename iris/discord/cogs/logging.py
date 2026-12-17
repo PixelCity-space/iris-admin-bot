@@ -8,9 +8,8 @@ from discord.ext import commands
 
 from iris.config import Config, Messages, log
 from iris.discord.checks import is_log_channel_or_thread, is_tracked_guild
-from iris.services.archive_sync import extract_archive_content
 from iris.services.audit_log import AuditLogService
-from iris.ui.logging import LogCardView, LogField, build_member_log_card
+from iris.ui.logging import LogField, build_member_log_card
 
 
 class LoggingCog(commands.Cog):
@@ -35,15 +34,6 @@ class LoggingCog(commands.Cog):
             guild, action_type, target_id=target_id, max_age_seconds=max_age_seconds
         )
 
-    @staticmethod
-    def create_member_card(
-        member,
-        title: str,
-        color: int | str,
-        fields: Sequence[LogField] = (),
-    ) -> LogCardView:
-        return build_member_log_card(member, title, color, fields=fields)
-
     def _is_log_channel_self(self, channel_id: int, log_channel, guild_id: int | None = None) -> bool:
         guild = self.bot.get_guild(guild_id) if guild_id else None
         resolved = self.bot.get_channel(channel_id)
@@ -67,42 +57,12 @@ class LoggingCog(commands.Cog):
         if not channel or self._is_log_channel_self(payload.channel_id, channel, getattr(payload, "guild_id", None)):
             return
 
-        message = payload.cached_message
         channel_obj = self.bot.get_channel(payload.channel_id)
         channel_mention = channel_obj.mention if channel_obj else f"<#{payload.channel_id}>"
         title = Messages.LOG_MSG_DELETE.format(channel=channel_mention)
-
-        if message:
-            if not self.service.should_log_user(message.author, bool(message.guild)):
-                log.debug(
-                    f"Skipped delete log for msg {payload.message_id}: author {message.author.id} excluded by log policy."
-                )
-                return
-            fields: list[LogField] = [
-                LogField(Messages.FIELD_CONTENT, extract_archive_content(message) or Messages.LOG_EMPTY_CONTENT),
-            ]
-            if message.attachments:
-                fields.append(LogField(Messages.FIELD_ATTACHMENTS, "\n".join(a.url for a in message.attachments)))
-            view = self.create_member_card(message.author, title, Config.COLOR_DANGER, fields=fields)
-        else:
-            archive_msg = await self.service.resolve_deleted_archived_message(payload.message_id)
-            if not archive_msg:
-                log.debug(f"Skipped delete log for uncached msg {payload.message_id}: not found in archive.")
-                return
-            if not self.service.is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
-                log.debug(
-                    f"Skipped delete log for archived msg {payload.message_id}: author {archive_msg['user_id']} excluded."
-                )
-                return
-
-            fields = [
-                LogField(Messages.FIELD_CONTENT_ARCHIVED, archive_msg["content"] or Messages.LOG_EMPTY_CONTENT),
-            ]
-            if archive_msg["attachments"]:
-                fields.append(LogField(Messages.FIELD_ATTACHMENTS, archive_msg["attachments"]))
-            view = self.service.build_archived_card(archive_msg, title, Config.COLOR_DANGER, fields=fields)
-
-        await self.service.send_card(channel, view)
+        view = await self.service.build_message_delete_card(payload.cached_message, payload.message_id, title)
+        if view:
+            await self.service.send_card(channel, view)
 
     @commands.Cog.listener()
     async def on_raw_bulk_message_delete(self, payload):
@@ -116,68 +76,22 @@ class LoggingCog(commands.Cog):
         if not message_ids:
             return
 
-        cached_by_id = {m.id: m for m in (getattr(payload, "cached_messages", ()) or ())}
-        missing_ids: list[int] = [mid for mid in message_ids if mid not in cached_by_id]
-        archived_map = await self.service.resolve_deleted_archived_messages_batch(missing_ids)
-
-        excerpts: list[str] = []
-        loggable_count = 0
-        for mid in sorted(message_ids):
-            cached = cached_by_id.get(mid)
-            if cached is not None:
-                if not self.service.should_log_user(cached.author, bool(cached.guild)):
-                    continue
-                loggable_count += 1
-                if len(excerpts) < 15:
-                    body = cached.content or (
-                        ", ".join(a.url for a in cached.attachments) if cached.attachments else Messages.LOG_EMPTY_CONTENT
-                    )
-                    excerpts.append(f"• `@{cached.author.name}`: {body[:180]}")
-            else:
-                arch = archived_map.get(mid)
-                if arch is not None:
-                    if not self.service.is_archived_author_allowed(arch["user_id"], arch["is_bot"]):
-                        continue
-                    loggable_count += 1
-                    if len(excerpts) < 15:
-                        body = arch["content"] or arch["attachments"] or Messages.LOG_EMPTY_CONTENT
-                        excerpts.append(f"• `@{arch['username']}`: {body[:180]}")
-                else:
-                    loggable_count += 1
-
-        if loggable_count == 0:
-            log.debug(
-                f"Bulk delete in channel={payload.channel_id} (guild={getattr(payload, 'guild_id', None)}) "
-                f"ignored: all {len(message_ids)} message(s) excluded by logging policy."
-            )
-            return
-
         channel_obj = self.bot.get_channel(payload.channel_id)
         channel_mention = channel_obj.mention if channel_obj else f"<#{payload.channel_id}>"
         title = Messages.LOG_MSG_BULK_DELETE.format(channel=channel_mention)
-
         guild_id = getattr(payload, "guild_id", None)
         guild = self.bot.get_guild(guild_id) if guild_id else None
-        moderator = (
-            await self.get_audit_log_user(guild, discord.AuditLogAction.message_bulk_delete)
-            if guild is not None
-            else None
+
+        view = await self.service.build_bulk_message_delete_card(
+            guild,
+            payload.channel_id,
+            guild_id,
+            message_ids,
+            getattr(payload, "cached_messages", ()) or (),
+            title,
         )
-
-        fields: list[LogField] = [LogField(Messages.FIELD_DELETED_COUNT, loggable_count, inline=True)]
-        if moderator:
-            fields.append(LogField(Messages.FIELD_MODERATOR, moderator.mention, inline=True))
-        if excerpts:
-            fields.append(LogField(Messages.FIELD_CONTENT_ARCHIVED, "\n".join(excerpts)))
-
-        view = self.service.build_audit_card_from_user(moderator, title, Config.COLOR_DANGER, fields=fields)
         if view:
             await self.service.send_card(channel, view)
-        else:
-            log.warning(
-                f"Skipped bulk delete log card in channel={payload.channel_id} "
-                f"(guild={getattr(payload, 'guild_id', None)}): build_audit_card_from_user returned None."
-            )
 
     @commands.Cog.listener()
     async def on_raw_message_edit(self, payload):
@@ -187,62 +101,17 @@ class LoggingCog(commands.Cog):
         if not channel or self._is_log_channel_self(payload.channel_id, channel, getattr(payload, "guild_id", None)):
             return
 
-        before_msg = payload.cached_message
-        after_content = payload.data.get("content")
         channel_obj = self.bot.get_channel(payload.channel_id)
         channel_mention = channel_obj.mention if channel_obj else f"<#{payload.channel_id}>"
         title = Messages.LOG_MSG_EDIT.format(channel=channel_mention)
-
-        if before_msg:
-            if not self.service.should_log_user(before_msg.author, bool(before_msg.guild)):
-                log.debug(
-                    f"Skipped edit log for cached msg {payload.message_id}: author {before_msg.author.id} excluded."
-                )
-                return
-            if after_content is None or before_msg.content == after_content:
-                return
-
-            fields = [
-                LogField(Messages.FIELD_BEFORE, before_msg.content or Messages.LOG_EMPTY_CONTENT),
-                LogField(Messages.FIELD_AFTER, after_content or Messages.LOG_EMPTY_CONTENT),
-            ]
-            view = self.create_member_card(before_msg.author, title, Config.COLOR_WARNING, fields=fields)
-        else:
-            author_data = payload.data.get("author", {})
-            if not self.service.is_archived_author_allowed(author_data.get("id"), bool(author_data.get("bot"))):
-                log.debug(f"Skipped edit log for uncached msg {payload.message_id}: payload author excluded.")
-                return
-            if after_content is None:
-                log.debug(f"Skipped edit log for uncached msg {payload.message_id}: payload has no content.")
-                return
-
-            archive_msg = await self.service.resolve_edited_archived_message(payload.message_id, after_content)
-            if not archive_msg:
-                log.debug(f"Skipped edit log for uncached msg {payload.message_id}: not found in archive.")
-                return
-            if not self.service.is_archived_author_allowed(archive_msg["user_id"], archive_msg["is_bot"]):
-                log.debug(
-                    f"Skipped edit log for archived msg {payload.message_id}: author {archive_msg['user_id']} excluded."
-                )
-                return
-
-            before_content = archive_msg["content"]
-            if before_content == after_content:
-                return
-
-            fields = [
-                LogField(Messages.FIELD_BEFORE, before_content or Messages.LOG_EMPTY_CONTENT),
-                LogField(Messages.FIELD_AFTER, after_content or Messages.LOG_EMPTY_CONTENT),
-            ]
-            view = self.service.build_archived_card(
-                archive_msg,
-                title,
-                Config.COLOR_WARNING,
-                fields=fields,
-                fallback_message_id=payload.message_id,
-            )
-
-        await self.service.send_card(channel, view)
+        view = await self.service.build_message_edit_card(
+            payload.cached_message,
+            payload.data,
+            payload.message_id,
+            title,
+        )
+        if view:
+            await self.service.send_card(channel, view)
 
     @commands.Cog.listener()
     async def on_member_join(self, member):
@@ -258,7 +127,7 @@ class LoggingCog(commands.Cog):
             LogField(Messages.FIELD_MEMBER_COUNT, member.guild.member_count, inline=True),
             LogField(Messages.FIELD_CREATED_AT, discord.utils.format_dt(member.created_at, "R"), inline=True),
         ]
-        view = self.create_member_card(
+        view = build_member_log_card(
             member,
             Messages.LOG_MEMBER_JOIN.format(user=member.mention),
             Config.COLOR_SUCCESS,
@@ -277,7 +146,7 @@ class LoggingCog(commands.Cog):
         if not channel:
             return
         fields = [LogField(Messages.FIELD_MEMBER_COUNT, member.guild.member_count, inline=True)]
-        view = self.create_member_card(
+        view = build_member_log_card(
             member,
             Messages.LOG_MEMBER_LEAVE.format(user=member.mention),
             Config.COLOR_DANGER,
@@ -297,7 +166,7 @@ class LoggingCog(commands.Cog):
             return
         moderator = await self.get_audit_log_user(guild, discord.AuditLogAction.ban, user.id)
         fields = [LogField(Messages.FIELD_MODERATOR, moderator.mention, inline=True)] if moderator else []
-        view = self.create_member_card(
+        view = build_member_log_card(
             user,
             Messages.LOG_MEMBER_BAN.format(user=user.mention),
             Config.COLOR_DANGER,
@@ -317,7 +186,7 @@ class LoggingCog(commands.Cog):
             return
         moderator = await self.get_audit_log_user(guild, discord.AuditLogAction.unban, user.id)
         fields = [LogField(Messages.FIELD_MODERATOR, moderator.mention, inline=True)] if moderator else []
-        view = self.create_member_card(
+        view = build_member_log_card(
             user,
             Messages.LOG_MEMBER_UNBAN.format(user=user.mention),
             Config.COLOR_SUCCESS,
@@ -353,7 +222,7 @@ class LoggingCog(commands.Cog):
 
         if not fields:
             return
-        view = self.create_member_card(
+        view = build_member_log_card(
             after,
             Messages.LOG_MEMBER_UPDATE.format(user=after.mention),
             Config.COLOR_WARNING,
@@ -591,7 +460,7 @@ class LoggingCog(commands.Cog):
                     LogField(Messages.FIELD_CHANNEL, after.channel.name, inline=True),
                     LogField(Messages.FIELD_MEMBER_COUNT, len(after.channel.members), inline=True),
                 ]
-                view = self.create_member_card(
+                view = build_member_log_card(
                     member,
                     Messages.LOG_VOICE_JOIN.format(user=member.mention),
                     Config.COLOR_SUCCESS,
@@ -605,7 +474,7 @@ class LoggingCog(commands.Cog):
                     LogField(Messages.FIELD_CHANNEL, before.channel.name, inline=True),
                     LogField(Messages.FIELD_MEMBER_COUNT, len(before.channel.members), inline=True),
                 ]
-                view = self.create_member_card(
+                view = build_member_log_card(
                     member,
                     Messages.LOG_VOICE_LEAVE.format(user=member.mention),
                     Config.COLOR_DANGER,
@@ -619,7 +488,7 @@ class LoggingCog(commands.Cog):
                     LogField(Messages.FIELD_FROM, before.channel.name, inline=True),
                     LogField(Messages.FIELD_TO, after.channel.name, inline=True),
                 ]
-                view = self.create_member_card(
+                view = build_member_log_card(
                     member,
                     Messages.LOG_VOICE_SWITCH.format(user=member.mention),
                     Config.COLOR_WARNING,
@@ -665,7 +534,7 @@ class LoggingCog(commands.Cog):
                 if opts:
                     fields.append(LogField(Messages.FIELD_OPTIONS, "\n".join(opts)))
 
-        view = self.create_member_card(
+        view = build_member_log_card(
             interaction.user,
             Messages.LOG_COMMAND_USED.format(command=command.qualified_name),
             Config.COLOR_PRIMARY,

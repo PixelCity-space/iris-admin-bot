@@ -201,3 +201,26 @@ class VoiceRules:
     ) -> bool:
         return any(cls.is_qualified(m, channel_humans_cache=channel_humans_cache) for m in members)
 
+    @classmethod
+    def get_best_active_channel(
+        cls,
+        linked_accounts: list[discord.Member],
+        fallback: discord.abc.GuildChannel | None = None,
+        channel_humans_cache: dict[int, set[int]] | None = None,
+    ) -> discord.abc.GuildChannel | None:
+        """Select the highest-scoring active non-AFK voice channel across linked accounts."""
+        best_channel: discord.abc.GuildChannel | None = None
+        best_score = -1.0
+        for acc in linked_accounts:
+            if not cls._is_active_member_voice(acc):
+                continue
+            assert acc.voice is not None and acc.voice.channel is not None
+            base, s_bonus, v_bonus, _, _, _ = cls.get_voice_components(
+                acc, channel_humans_cache=channel_humans_cache
+            )
+            score = float(base + s_bonus + v_bonus)
+            if score > best_score:
+                best_score = score
+                best_channel = acc.voice.channel
+        return best_channel if best_channel is not None else fallback
+

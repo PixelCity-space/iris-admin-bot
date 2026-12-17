@@ -14,7 +14,9 @@ from iris.discord.cogs.analytics import AnalyticsCog
 from iris.discord.cogs.archive import ArchiveCog
 from iris.discord.cogs.elites import ElitesCog
 from iris.discord.cogs.events import EventsCog
+from iris.discord.cogs.export import ExportCog
 from iris.discord.cogs.logging import LoggingCog
+from iris.rendering import charts
 from iris.rendering.cards import (
     _OUTER_CARD_CACHE,
     _PREPARED_BG_CACHE,
@@ -641,5 +643,103 @@ async def test_domain_epochs_chart_quantization_voice_skip_and_archive_in_buffer
     finally:
         bot.archive.pending_messages.clear()
         await archive_cog.cog_unload()
+
+
+async def test_analytics_no_double_cache_elites_media_only_flush_game_cache_and_export_bounds(e2e_env, monkeypatch):
+    bot, guild, db, refs = e2e_env
+    alice = guild.add_member(111, "alice")
+    bob = guild.add_member(222, "bob")
+    now = datetime.datetime.now(datetime.UTC)
+
+    # 1. AnalyticsService does not duplicate rendered PNGs into charts._CHART_CACHE.
+    await db.voice.start_voice_session(alice.id, guild.id, refs["voice1"].id, now - datetime.timedelta(minutes=10), 2.0, False, None)
+    await db.voice.finalize_voice_session_tx(alice.id, guild.id, refs["voice1"].id, now, 2.0, False, None, True)
+    charts._CHART_CACHE.clear()
+    analytics_cog = AnalyticsCog(bot)
+    res = await analytics_cog.service.get_analysis_chart(guild, "voice", "30")
+    assert res is not None
+    assert len(charts._CHART_CACHE) == 0
+
+    # 2. ElitesCog skips ActivityBuffer flush when only non-media events are buffered.
+    bot.activity_tracker.buffer.enabled = True
+    bot.activity_tracker.buffer.enqueue_activity(
+        user_id=alice.id,
+        guild_id=guild.id,
+        channel_id=refs["general"].id,
+        now=now,
+        joined_at=None,
+        msg_inc=2,
+        points_inc=5.0,
+    )
+    flush_calls = {"count": 0}
+    orig_flush = bot.activity_tracker.buffer.flush
+
+    async def spy_flush():
+        flush_calls["count"] += 1
+        return await orig_flush()
+
+    monkeypatch.setattr(bot.activity_tracker.buffer, "flush", spy_flush)
+    elites_cog = ElitesCog(bot)
+    await elites_cog._build_weekly_view(guild, alice.id)
+    assert flush_calls["count"] == 0
+    bot.activity_tracker.buffer.user_updates.clear()
+    bot.activity_tracker.buffer.daily_updates.clear()
+
+    # 3. GameTracker caches normalized game names and clears cache on config changes.
+    monkeypatch.setattr(Config, "DEFAULT_GAMES", {"League of Legends": "LoL"})
+    monkeypatch.setattr(Config, "GAME_ROLE_PREFIX", "G:")
+    playing = discord.Activity(type=discord.ActivityType.playing, name="League of Legends")
+    alice.activities = [playing]
+    assert bot.tracker._extract_activities(alice) == ({"G:LoL"}, False)
+    assert bot.tracker._resolved_game_cache["League of Legends"] == "G:LoL"
+    monkeypatch.setattr(Config, "GAME_ROLE_PREFIX", "Play:")
+    assert bot.tracker._extract_activities(alice) == ({"Play:LoL"}, False)
+
+    # 4. GameTracker startup sync batches stale Spotify closures via add_spotify_minutes_batch.
+    old_start = now - datetime.timedelta(minutes=20)
+    await db.games.start_game_sessions_batch([
+        (alice.id, guild.id, "Spotify", old_start),
+        (bob.id, guild.id, "Spotify", old_start),
+    ])
+    alice.activities = []
+    bob.activities = []
+    bot.tracker.active_sessions[(alice.id, guild.id, "Spotify")] = old_start
+    bot.tracker.active_sessions[(bob.id, guild.id, "Spotify")] = old_start
+
+    batch_calls = {"count": 0}
+    orig_spot_batch = db.activity.add_spotify_minutes_batch
+
+    async def spy_spot_batch(records):
+        batch_calls["count"] += 1
+        return await orig_spot_batch(records)
+
+    monkeypatch.setattr(db.activity, "add_spotify_minutes_batch", spy_spot_batch)
+    await bot.tracker.sync_guild_games_on_ready(guild, [alice, bob])
+    assert batch_calls["count"] == 1
+    alice_row = await db.activity.get_user_data(alice.id, guild.id)
+    bob_row = await db.activity.get_user_data(bob.id, guild.id)
+    assert alice_row is not None and alice_row["spotify_minutes"] >= 19.0
+    assert bob_row is not None and bob_row["spotify_minutes"] >= 19.0
+
+    # 5. Export queries bound stream_history by REPORT_LOG_LIMIT and game players by 25 per game.
+    monkeypatch.setattr(Config, "REPORT_LOG_LIMIT", 2)
+    async with db.pool.acquire() as conn:
+        for idx in range(4):
+            ts = (now - datetime.timedelta(minutes=idx + 1)).replace(tzinfo=None)
+            await conn.execute(
+                "INSERT INTO voice_sessions (user_id, guild_id, channel_id, start_time, end_time, duration_minutes, stream_detail, is_streaming) "
+                "VALUES ($1, $2, $3, $4, $4, 5.0, $5, TRUE)",
+                alice.id, guild.id, refs["voice1"].id, ts, f"Stream {idx}",
+            )
+    export_cog = ExportCog(bot)
+    payload = await export_cog.exporter.build_export(guild, section="logs", days=30)
+    assert len(payload["logs"]["streams"]) == 2
+    assert payload["meta"]["summary"]["streams"] == 2
+
+    await db.games.add_game_minutes_batch([(1000 + i, guild.id, "G:Chess", float(i + 1)) for i in range(30)])
+    limited_players = await db.games.get_all_game_players(guild.id, limit_per_game=25)
+    assert len(limited_players) == 25
+    assert float(limited_players[0]["total_minutes"]) == 30.0
+
 
 

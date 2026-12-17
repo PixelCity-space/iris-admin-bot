@@ -7,7 +7,7 @@ from discord.ext import commands, tasks
 
 from iris.config import Config, Messages, log
 from iris.discord.base import NON_TRANSIENT_DB_ERRORS, TRANSIENT_TASK_ERRORS, log_task_error
-from iris.ui.spotlight import get_category_labels
+from iris.services.elites import get_category_labels
 
 _PRESENCE_CACHE_TTL_SECONDS = 600.0
 

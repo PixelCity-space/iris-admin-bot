@@ -117,7 +117,9 @@ class ArchiveCog(commands.Cog):
             return
         try:
             await self.archive.archive_message(message, guild.id)
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(
                 f"Error archiving message {message.id} (guild={guild.id}, channel={message.channel.id}): {e}",
                 exc_info=True,
@@ -156,7 +158,9 @@ class ArchiveCog(commands.Cog):
                 after_content,
                 allow_update=lambda m: is_loggable_author_id(self.bot.user, m["user_id"], m["is_bot"], is_guild=True),
             )
-        except Exception as e:
+        except NON_TRANSIENT_DB_ERRORS:
+            raise
+        except TRANSIENT_TASK_ERRORS as e:
             log.error(
                 f"Error handling archived message edit (guild={guild_id}, "
                 f"channel={getattr(payload, 'channel_id', None)}, msg={payload.message_id}): "

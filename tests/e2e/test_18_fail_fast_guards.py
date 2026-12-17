@@ -873,6 +873,61 @@ async def test_new_fail_fast_guards_config_role_preflight_and_voice_channel(e2e_
         await bot.voice_tracker.reconcile_guild_on_ready(guild, [alice], db_sessions, now)
 
 
+async def test_audit_fail_fast_config_keys_reaction_role_and_startup_event(e2e_env, monkeypatch, caplog):
+    bot, guild, _db, refs = e2e_env
+
+    # 1. Config.validate() fails fast on unknown role_sync/elites/logging keys and invalid enabled notifications.
+    monkeypatch.setattr(Config, "TOKEN", "fake-token")
+    monkeypatch.setattr(Config, "DATABASE_URL", "postgresql://user:pass@localhost:5432/iris")
+    monkeypatch.setattr(Config, "GUILD_ID", guild.id)
+    monkeypatch.setattr(Config, "STAGE_1_ROLE_ID", 1)
+    monkeypatch.setattr(Config, "STAGE_2_ROLE_ID", 2)
+    monkeypatch.setattr(Config, "BASIC_MEMBER_ROLE_ID", 3)
+    monkeypatch.setattr(Config, "ELITE_ROLES", {})
+
+    monkeypatch.setattr(Config, "ROLE_SYNC", {"stage1": {"name": "Typo"}})
+    assert "Unknown roles.role_sync key" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "ROLE_SYNC", {})
+
+    monkeypatch.setattr(Config, "ELITE_ROLES", {"title": "LegacyTitle"})
+    assert "Unknown elites key" in (Config.validate() or "")
+    monkeypatch.setattr(Config, "ELITE_ROLES", {})
+
+    bad_logging = dict(Config.LOGGING)
+    bad_logging["events"] = {**Config.LOGGING["events"], "mesage_delete": {"enabled": True, "channel_id": None}}
+    monkeypatch.setattr(Config, "LOGGING", bad_logging)
+    assert "Unknown logging.events key" in (Config.validate() or "")
+
+    monkeypatch.setattr(Config, "WELCOME", {**Config.WELCOME, "enabled": True, "channel_id": 0})
+    assert "welcome.channel_id must be a positive integer" in (Config.validate() or "")
+    monkeypatch.setattr(
+        Config,
+        "WELCOME",
+        {**Config.WELCOME, "channel_id": refs["welcome"].id, "fields": [{"name": "", "value": "x"}]},
+    )
+    assert "welcome.fields[0].name" in (Config.validate() or "")
+
+    # 2. ReactionRolesService.resolve_mappings clears non-existent role_id so broken panels are not emitted.
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="ActivityBot"):
+        resolved = ReactionRolesService.resolve_mappings(guild, [{"role_id": 99999999, "label": "Missing"}])
+    assert resolved[0]["role_id"] == 0
+    assert any("99999999" in r.message for r in caplog.records)
+
+    # 3. EventsCog.on_ready does not set startup_reconciled when startup fails.
+    bot.startup_reconciled = asyncio.Event()
+    events_cog = EventsCog(bot)
+
+    async def broken_franchises():
+        raise RuntimeError("DB unreachable on startup")
+
+    monkeypatch.setattr(bot.tracker, "load_franchises", broken_franchises)
+    with pytest.raises(RuntimeError, match="DB unreachable on startup"):
+        await events_cog.on_ready()
+    assert not bot.startup_reconciled.is_set()
+
+
+
 
 
 

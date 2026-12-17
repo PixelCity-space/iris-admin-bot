@@ -88,6 +88,17 @@ class StatsEngine:
             return
         self.bot.activity_tracker.buffer.apply_to_leaderboard_data(guild_id, days, data)
 
+    @staticmethod
+    def _live_voice_deltas(
+        sess: VoiceSession | None,
+        now_utc: datetime.datetime,
+    ) -> tuple[float, float, float]:
+        """Return (voice_minutes, points, stream_minutes) accrued so far for an active voice session."""
+        if sess is None:
+            return 0.0, 0.0, 0.0
+        curr_mins = max(0.0, (now_utc - ensure_utc(sess.started_at)).total_seconds() / 60)
+        return curr_mins, curr_mins * sess.multiplier, (curr_mins if sess.is_streaming else 0.0)
+
     def _get_cached_rank(self, guild_id: int, user_id: int, days: int | None) -> int | None:
         key = (guild_id, user_id, days, self.db.get_epoch("activity", guild_id))
         entry = self._rank_cache.get(key)
@@ -189,11 +200,10 @@ class StatsEngine:
                         "points": 0.0, "stream": 0.0, "media": 0,
                     }
 
-                curr_mins = max(0.0, (now_utc - ensure_utc(sess.started_at)).total_seconds() / 60)
-                data[main_id]["voice"] += curr_mins
-                data[main_id]["points"] += curr_mins * sess.multiplier
-                if sess.is_streaming:
-                    data[main_id]["stream"] += curr_mins
+                live_voice, live_points, live_stream = self._live_voice_deltas(sess, now_utc)
+                data[main_id]["voice"] += live_voice
+                data[main_id]["points"] += live_points
+                data[main_id]["stream"] += live_stream
 
         entries = [
             LeaderboardEntry(
@@ -303,14 +313,10 @@ class StatsEngine:
                     "points": 0.0, "stream": 0.0, "media": 0, "spotify": 0.0,
                 }
 
-        live_points = 0.0
         sess = live_voice_sessions.get((guild.id, user_id)) if live_voice_sessions else None
-        if sess:
-            curr_mins = max(0.0, (now_utc - ensure_utc(sess.started_at)).total_seconds() / 60)
-            live_points = curr_mins * sess.multiplier
-            u_stats["voice"] += curr_mins
-            if sess.is_streaming:
-                u_stats["stream"] += curr_mins
+        live_voice, live_points, live_stream = self._live_voice_deltas(sess, now_utc)
+        u_stats["voice"] += live_voice
+        u_stats["stream"] += live_stream
 
         return UserProfileStats(
             user=user,
@@ -384,16 +390,9 @@ class StatsEngine:
             monthly_messages = bundle["monthly_messages"]
             daily_activity = list(bundle["daily_activity"])
 
-        live_points = 0.0
-        live_voice = 0.0
-        live_stream = 0.0
         sess = live_voice_sessions.get((guild.id, user_id)) if live_voice_sessions else None
+        live_voice, live_points, live_stream = self._live_voice_deltas(sess, now_utc)
         if sess:
-            curr_mins = max(0.0, (now_utc - ensure_utc(sess.started_at)).total_seconds() / 60)
-            live_voice = curr_mins
-            live_points = curr_mins * sess.multiplier
-            if sess.is_streaming:
-                live_stream = curr_mins
             today_d = now_utc.date()
             if daily_activity and daily_activity[-1][0] == today_d:
                 d_val, d_pts, d_v = daily_activity[-1]

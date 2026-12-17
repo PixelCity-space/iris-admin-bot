@@ -174,9 +174,9 @@ class ReactionRolesCog(commands.Cog):
                 f"{member.display_name} ({member.id}) in {guild.name} ({guild.id}, "
                 f"channel={payload.channel_id}, msg={payload.message_id}). Check bot position hierarchy."
             )
-        except Exception as e:
+        except discord.HTTPException as e:
             log.error(
-                f"Error managing reaction role '{role.name}' ({role.id}) for "
+                f"HTTP error managing reaction role '{role.name}' ({role.id}) for "
                 f"{member.display_name} ({member.id}) in guild={guild.id} "
                 f"(channel={payload.channel_id}, msg={payload.message_id}): {e}",
                 exc_info=True,

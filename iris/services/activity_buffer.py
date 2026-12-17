@@ -161,6 +161,10 @@ class ActivityBuffer:
             r.user_id == user_id and r.guild_id == guild_id for r in self.reaction_logs
         )
 
+    def has_pending_media(self, guild_id: int) -> bool:
+        """Return True if any buffered activity for guild_id includes media counts affecting Elites."""
+        return any(e.guild_id == guild_id and e.media_count > 0 for e in self.user_updates.values())
+
     @staticmethod
     def log_flush_task_error(task: asyncio.Task) -> None:
         if task.cancelled():
